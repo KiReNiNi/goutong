@@ -3,10 +3,18 @@
   "minecraft:client_entity": {
     "description": {
       "identifier": "aic:waypoint",
-      "materials": { "default": "entity_alphatest" },
-      "textures": { "default": "textures/entity/steve" },
-      "geometry": { "default": "geometry.humanoid.custom" },
-      "render_controllers": ["controller.render.default"]
+      "materials": {
+        "default": "entity_alphatest"
+      },
+      "textures": {
+        "default": "textures/entity/steve"
+      },
+      "geometry": {
+        "default": "geometry.aic_waypoint"
+      },
+      "render_controllers": [
+        "controller.render.default"
+      ]
     }
   }
 }

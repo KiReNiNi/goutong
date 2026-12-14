@@ -16,7 +16,11 @@
           "within_radius": 64,
           "entity_types": [
             {
-              "filters": { "test": "is_family", "subject": "other", "value": "aic_waypoint" },
+              "filters": {
+                "test": "is_family",
+                "subject": "other",
+                "value": "aic_waypoint"
+              },
               "max_dist": 64
             }
           ]
@@ -30,11 +34,26 @@
       }
     },
     "components": {
-      "minecraft:type_family": { "family": ["aic_companion", "mob"] },
-      "minecraft:collision_box": { "width": 0.6, "height": 1.8 },
-      "minecraft:health": { "value": 40, "max": 40 },
-      "minecraft:attack": { "damage": 0 },
-      "minecraft:movement": { "value": 0.3 },
+      "minecraft:type_family": {
+        "family": [
+          "aic_companion",
+          "mob"
+        ]
+      },
+      "minecraft:collision_box": {
+        "width": 0.6,
+        "height": 1.8
+      },
+      "minecraft:health": {
+        "value": 40,
+        "max": 40
+      },
+      "minecraft:attack": {
+        "damage": 0
+      },
+      "minecraft:movement": {
+        "value": 0.3
+      },
       "minecraft:movement.basic": {},
       "minecraft:navigation.walk": {
         "can_path_over_water": true,
@@ -45,21 +64,62 @@
       "minecraft:jump.static": {},
       "minecraft:can_climb": {},
       "minecraft:physics": {},
-      "minecraft:pushable": { "is_pushable": true, "is_pushable_by_piston": true },
-      "minecraft:nameable": { "always_show": true, "allow_name_tag_renaming": false },
+      "minecraft:pushable": {
+        "is_pushable": true,
+        "is_pushable_by_piston": true
+      },
+      "minecraft:nameable": {
+        "always_show": true,
+        "allow_name_tag_renaming": false
+      },
       "minecraft:persistent": {},
-      "minecraft:inventory": { "container_type": "inventory", "inventory_size": 27, "private": false },
-      "minecraft:breathable": { "total_supply": 15, "suffocate_time": 0 },
-      "minecraft:behavior.float": { "priority": 0 },
-      "minecraft:behavior.look_at_player": { "priority": 7, "look_distance": 8 },
-      "minecraft:behavior.random_look_around": { "priority": 8 },
+      "minecraft:inventory": {
+        "container_type": "inventory",
+        "inventory_size": 27,
+        "private": false
+      },
+      "minecraft:breathable": {
+        "total_supply": 15,
+        "suffocate_time": 0
+      },
+      "minecraft:behavior.float": {
+        "priority": 0
+      },
+      "minecraft:behavior.look_at_player": {
+        "priority": 7,
+        "look_distance": 8
+      },
+      "minecraft:behavior.random_look_around": {
+        "priority": 8
+      },
       "minecraft:damage_sensor": {
-        "triggers": [ { "cause": "fall", "deals_damage": false } ]
+        "triggers": [
+          {
+            "cause": "fall",
+            "deals_damage": false
+          }
+        ]
+      },
+      "minecraft:follow_range": {
+        "value": 64,
+        "max": 64
       }
     },
     "events": {
-      "aic:start_moving": { "add": { "component_groups": ["aic:moving"] } },
-      "aic:stop_moving": { "remove": { "component_groups": ["aic:moving"] } }
+      "aic:start_moving": {
+        "add": {
+          "component_groups": [
+            "aic:moving"
+          ]
+        }
+      },
+      "aic:stop_moving": {
+        "remove": {
+          "component_groups": [
+            "aic:moving"
+          ]
+        }
+      }
     }
   }
 }

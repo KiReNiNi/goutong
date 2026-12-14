@@ -12,6 +12,8 @@ const REACH = 5; // how far a companion can mine/place
 
 const bots = new Map(); // name -> { id, mode, target, waypointId, task }
 let pendingResults = [];
+let pendingEvents = [];
+function event(type, bot, text, data) { pendingEvents.push({ type, bot, text, data, time: Date.now() }); if (pendingEvents.length > 50) pendingEvents.shift(); }
 let busy = false;
 let lastError = "";
 
@@ -51,8 +53,8 @@ function setWaypoint(name, loc) {
   if (!b || !e) return false;
   let w = entityById(b.waypointId);
   if (!w) {
+    // No invisibility effect: mobs ignore invisible targets. The resource pack gives it an empty model instead.
     w = e.dimension.spawnEntity("aic:waypoint", loc);
-    safe(() => w.addEffect("invisibility", 20 * 60 * 60 * 24, { showParticles: false }));
     b.waypointId = w.id;
   } else {
     w.teleport(loc);
@@ -70,18 +72,51 @@ function clearWaypoint(name) {
   if (e) safe(() => e.triggerEvent("aic:stop_moving"));
 }
 
+
+// Find a spot in column (x,z) where the block below is solid and feet/head are free, nearest to y.
+const PASSABLE = (t) => t === "minecraft:air" || t.endsWith("grass") || t.includes("flower") || t.endsWith("fern") || t === "minecraft:snow_layer" || t.includes("sapling") || t === "minecraft:deadbush";
+function standableNear(d, { x, y, z }) {
+  const fx = Math.floor(x), fz = Math.floor(z), fy = Math.floor(y ?? 64);
+  const at = (yy) => safe(() => d.getBlock({ x: fx, y: yy, z: fz })?.typeId);
+  for (let off = 0; off <= 24; off++) {
+    for (const yy of off === 0 ? [fy] : [fy + off, fy - off]) {
+      const below = at(yy - 1), feet = at(yy), head = at(yy + 1);
+      if (!below || !feet || !head) continue;
+      if (!PASSABLE(below) && below !== "minecraft:water" && below !== "minecraft:lava" && PASSABLE(feet) && PASSABLE(head)) return { x: fx + 0.5, y: yy, z: fz + 0.5 };
+    }
+  }
+  return undefined;
+}
+
+
+// Long trips are split into legs of at most LEG blocks (mobs only path-find so far).
+const LEG = 14;
+function nextLeg(e, target) {
+  const dx = target.x - e.location.x, dz = target.z - e.location.z, d = Math.hypot(dx, dz);
+  if (d <= LEG) return target;
+  const p = { x: e.location.x + (dx / d) * LEG, y: e.location.y, z: e.location.z + (dz / d) * LEG };
+  return standableNear(e.dimension, p) ?? target;
+}
+
 // ---------- commands from the AI ----------
 const handlers = {
   spawn(c) {
     if (botEntity(c.bot)) return [true, `${c.bot} is already in the world`];
-    const p = playerByName(c.args.near_player);
-    if (!p) return [false, "No player online to spawn next to"];
-    const loc = { x: p.location.x + 1.5, y: p.location.y, z: p.location.z + 1.5 };
-    const e = p.dimension.spawnEntity("aic:companion", loc);
+    let loc, where;
+    if (typeof c.args.x === "number" && typeof c.args.z === "number") {
+      loc = { x: c.args.x + 0.5, y: c.args.y ?? 200, z: c.args.z + 0.5 };
+      where = `at ${c.args.x} ${c.args.z}`;
+    } else {
+      const p = playerByName(c.args.near_player);
+      if (!p) return [false, "No player online to spawn next to"];
+      loc = { x: p.location.x + 1.5, y: p.location.y, z: p.location.z + 1.5 };
+      where = `next to ${p.name}`;
+    }
+    const e = dim().spawnEntity("aic:companion", loc);
     e.nameTag = c.bot;
-    bots.set(c.bot, { id: e.id, mode: "idle" });
+    bots.set(c.bot, { id: e.id, mode: where.startsWith("next to") ? "follow" : "idle", followName: where.startsWith("next to") ? where.slice(8) : undefined });
     world.sendMessage(`§d${c.bot}§r joined the world`);
-    return [true, `Spawned ${c.bot} next to ${p.name}`, { location: round(loc) }];
+    return [true, `Spawned ${c.bot} ${where}`, { location: round(loc) }];
   },
   say(c) {
     world.sendMessage(`<§d${c.bot}§r> ${String(c.args.text).slice(0, 300)}`);
@@ -89,9 +124,11 @@ const handlers = {
   },
   go_to(c) {
     const b = bots.get(c.bot);
-    const { x, y, z } = c.args;
-    b.mode = "goto"; b.target = { x, y, z }; b.task = c.id;
-    setWaypoint(c.bot, b.target);
+    const e = botEntity(c.bot);
+    const spot = standableNear(e.dimension, c.args);
+    if (!spot) return [false, `No dry place to stand near ${c.args.x} ${c.args.z} (water, lava, or not loaded)`];
+    b.auto = false; b.mode = "goto"; b.target = spot; b.task = c.id; b.stuck = 0; b.lastPos = { ...e.location };
+    setWaypoint(c.bot, nextLeg(e, spot));
     return null; // finishes later when it arrives
   },
   follow(c) {
@@ -138,7 +175,7 @@ const handlers = {
     if (!near.length) return [false, "No target nearby"];
     near.sort((a, b) => dist(a.location, e.location) - dist(b.location, e.location));
     const b = bots.get(c.bot);
-    b.mode = "attack"; b.targetId = near[0].id; b.task = c.id;
+    b.auto = false; b.mode = "attack"; b.targetId = near[0].id; b.task = c.id;
     return null;
   },
   give_item(c) {
@@ -222,9 +259,20 @@ function tickBots() {
     const e = botEntity(name);
     if (!e) continue;
     if (b.mode === "goto") {
-      if (dist(e.location, b.target) <= ARRIVE_DIST) {
+      if (Math.hypot(e.location.x - b.target.x, e.location.z - b.target.z) <= ARRIVE_DIST && Math.abs(e.location.y - b.target.y) <= 4) {
         clearWaypoint(name); b.mode = "idle";
         if (b.task) { result(b.task, true, `${name} arrived`, { location: round(e.location) }); b.task = undefined; }
+      } else {
+        b.stuck = dist(e.location, b.lastPos ?? e.location) < 0.3 ? (b.stuck ?? 0) + 1 : 0;
+        b.lastPos = { ...e.location };
+        const w = entityById(b.waypointId);
+        if (w && Math.hypot(e.location.x - w.location.x, e.location.z - w.location.z) <= 4) setWaypoint(name, nextLeg(e, b.target));
+        if (b.stuck >= 10) { // ~5 s without moving
+          clearWaypoint(name); b.mode = "idle";
+          const close = Math.hypot(e.location.x - b.target.x, e.location.z - b.target.z) <= 4;
+          if (b.task) { result(b.task, close, close ? `${name} arrived (as close as it could get)` : `${name} got stuck and can't reach ${round(b.target).x} ${round(b.target).y} ${round(b.target).z}`, { location: round(e.location) }); b.task = undefined; }
+          if (!close) event("stuck", name, `${name} got stuck while walking`);
+        }
       }
     } else if (b.mode === "follow") {
       const p = playerByName(b.followName);
@@ -233,12 +281,83 @@ function tickBots() {
     } else if (b.mode === "attack") {
       const t = entityById(b.targetId);
       if (!t) {
-        clearWaypoint(name); b.mode = "idle";
+        clearWaypoint(name);
+        if (b.auto) { b.mode = b.prevMode === "goto" ? "idle" : (b.prevMode ?? "idle"); b.auto = false; event("fight_over", name, `${name} won the fight`); }
+        else b.mode = "idle";
         if (b.task) { result(b.task, true, "Target defeated or gone"); b.task = undefined; }
+        system.runTimeout(() => collectItems(name), 10);
         continue;
       }
       if (dist(e.location, t.location) > 2.5) setWaypoint(name, t.location);
       else { clearWaypoint(name); safe(() => t.applyDamage(5, { cause: "entityAttack", damagingEntity: e })); }
+    }
+  }
+}
+
+
+// ---------- instincts: run all the time, no AI needed ----------
+const HOSTILE = ["monster"];
+const LOW_HP = 12, SAFE_HP = 24;
+function nearestHostile(d, loc, radius) {
+  const list = safe(() => d.getEntities({ location: loc, maxDistance: radius, families: HOSTILE })) ?? [];
+  list.sort((a, b) => dist(a.location, loc) - dist(b.location, loc));
+  return list[0];
+}
+function startAutoAttack(name, b, target, why) {
+  if (b.mode === "attack") return;
+  b.prevMode = b.mode; b.prevTask = b.task; b.task = undefined;
+  b.mode = "attack"; b.targetId = target.id; b.auto = true;
+  event("fight", name, `${name} is fighting a ${target.typeId.replace("minecraft:", "")} (${why})`);
+}
+function instincts() {
+  for (const [name, b] of bots) {
+    const e = botEntity(name);
+    if (!e) continue;
+    const hp = safe(() => e.getComponent("minecraft:health").currentValue) ?? 40;
+    // low health: stop fighting, run to the player, heal up
+    if (hp < LOW_HP && !b.retreating) {
+      b.retreating = true; b.auto = false; b.targetId = undefined;
+      const p = playerByName(b.followName);
+      if (p) { b.mode = "follow"; b.followName = p.name; } else { b.mode = "idle"; clearWaypoint(name); }
+      world.sendMessage(`<§d${name}§r> 我快不行了，先撤！`);
+      event("low_health", name, `${name} is badly hurt (${Math.round(hp)}/40) and retreating`);
+    }
+    if (b.retreating && hp >= SAFE_HP) b.retreating = false;
+    // slow regeneration out of combat
+    if (b.mode !== "attack" && hp < 40 && (system.currentTick % 100) < 10) safe(() => e.getComponent("minecraft:health").setCurrentValue(Math.min(40, hp + 2)));
+    // guard: hit monsters close to me or to the player I follow
+    if (!b.retreating && (b.mode === "idle" || b.mode === "follow")) {
+      const p = b.mode === "follow" ? playerByName(b.followName) : undefined;
+      const m = nearestHostile(e.dimension, e.location, 10) ?? (p ? nearestHostile(p.dimension, p.location, 12) : undefined);
+      if (m) startAutoAttack(name, b, m, p ? `protecting ${p.name}` : "self-defense");
+    }
+  }
+}
+// fight back when hit (but never attack players)
+safe(() => world.afterEvents.entityHurt.subscribe((ev) => {
+  const e = ev.hurtEntity;
+  if (e?.typeId !== "aic:companion") return;
+  const name = e.nameTag, b = bots.get(name), src = ev.damageSource?.damagingEntity;
+  if (!b || !src || src.typeId === "minecraft:player" || src.typeId === "aic:companion" || b.retreating) return;
+  startAutoAttack(name, b, src, "it attacked me");
+}));
+// player joins / leaves: tell the AI
+safe(() => world.afterEvents.playerSpawn.subscribe((ev) => { if (ev.initialSpawn) event("player_joined", undefined, `${ev.player.name} joined the game`); }));
+safe(() => world.afterEvents.playerLeave.subscribe((ev) => event("player_left", undefined, `${ev.playerName} left the game`)));
+// in-game chat (needs the beta chat event; silently skipped if not available)
+safe(() => world.afterEvents.chatSend.subscribe((ev) => {
+  event("chat", undefined, `${ev.sender.name}: ${ev.message}`, { from: ev.sender.name, message: ev.message });
+  quickChatCommand(ev.sender, ev.message);
+}));
+// simple chat commands that work even without the AI: "Claude 过来" / "Claude 停" / "Claude 打"
+function quickChatCommand(player, msg) {
+  for (const [name, b] of bots) {
+    if (!msg.toLowerCase().includes(name.toLowerCase())) continue;
+    if (/过来|跟着|跟我|come|follow/i.test(msg)) { b.mode = "follow"; b.followName = player.name; b.auto = false; world.sendMessage(`<§d${name}§r> 来了！`); }
+    else if (/停|别动|stop|stay/i.test(msg)) { b.mode = "idle"; b.auto = false; clearWaypoint(name); world.sendMessage(`<§d${name}§r> 好，我不动了。`); }
+    else if (/打|攻击|attack|fight/i.test(msg)) {
+      const e = botEntity(name); const m = e && nearestHostile(e.dimension, player.location, 16);
+      if (m) startAutoAttack(name, b, m, `${player.name} told me to`); else world.sendMessage(`<§d${name}§r> 附近没看到怪物。`);
     }
   }
 }
@@ -266,7 +385,7 @@ function snapshot() {
       nearby,
     });
   }
-  return { time_of_day: safe(() => world.getTimeOfDay()), day: safe(() => world.getDay()), players, companions };
+  return { chat_supported: !!safe(() => world.afterEvents.chatSend), time_of_day: safe(() => world.getTimeOfDay()), day: safe(() => world.getDay()), players, companions };
 }
 
 async function sync() {
@@ -274,9 +393,11 @@ async function sync() {
   busy = true;
   let sent = [];
   try {
-    const body = JSON.stringify({ state: snapshot(), results: pendingResults, last_error: lastError });
+    const sentEvents = pendingEvents;
+    const body = JSON.stringify({ state: snapshot(), results: pendingResults, events: pendingEvents, last_error: lastError });
     sent = pendingResults;
     pendingResults = [];
+    pendingEvents = [];
     const req = new HttpRequest(BRIDGE_URL);
     req.method = HttpRequestMethod.Post;
     req.body = body;
@@ -295,6 +416,7 @@ async function sync() {
   }
 }
 
-system.runTimeout(rediscover, 40);
+system.runInterval(() => safe(rediscover), 100);
 system.runInterval(tickBots, 10);
+system.runInterval(() => safe(instincts), 10);
 system.runInterval(sync, POLL_TICKS);

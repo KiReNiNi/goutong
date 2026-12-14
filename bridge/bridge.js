@@ -18,6 +18,10 @@ let gameError = "";
 const queue = [];              // commands waiting to be picked up by the game
 const waiters = new Map();     // command id -> resolve()
 const recentResults = [];      // last few results, for get_world_state
+const events = [];             // things that happened in the game (chat, fights, players joining...)
+let eventSeq = 0;
+const cursors = new Map();     // bot -> last event seq it has seen
+const eventWaiters = new Set();
 
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 const gameOnline = () => Date.now() - lastSync < 5000;
@@ -36,7 +40,7 @@ const BOT = { type: "string", description: "Your companion's name, e.g. Claude, 
 const XYZ = { x: { type: "integer" }, y: { type: "integer" }, z: { type: "integer" } };
 const tools = [
   { name: "get_world_state", action: null, description: "See the game: players and their positions/health, your companion's position, health, inventory, mode and nearby mobs, time of day. Call this first and whenever you need to look around.", inputSchema: { type: "object", properties: {} } },
-  { name: "spawn_companion", action: "spawn", description: "Bring your companion into the world next to a player. Do this once before other actions.", inputSchema: { type: "object", properties: { bot: BOT, near_player: { type: "string", description: "Player name; omit for the first online player" } }, required: ["bot"] } },
+  { name: "spawn_companion", action: "spawn", description: "Bring your companion into the world next to a player. Do this once before other actions.", inputSchema: { type: "object", properties: { bot: BOT, near_player: { type: "string", description: "Player name; omit for the first online player" }, x: { type: "integer", description: "Optional: spawn at this x/z instead (drops from the sky)" }, y: { type: "integer" }, z: { type: "integer" } }, required: ["bot"] } },
   { name: "say", action: "say", description: "Say something in the in-game chat as your companion.", inputSchema: { type: "object", properties: { bot: BOT, text: { type: "string" } }, required: ["bot", "text"] } },
   { name: "go_to", action: "go_to", description: "Walk to a block position. Waits until arrival (up to 30 s).", inputSchema: { type: "object", properties: { bot: BOT, ...XYZ }, required: ["bot", "x", "y", "z"] } },
   { name: "follow_player", action: "follow", description: "Keep following a player until stop is called.", inputSchema: { type: "object", properties: { bot: BOT, player: { type: "string" } }, required: ["bot"] } },
@@ -45,12 +49,14 @@ const tools = [
   { name: "place_block", action: "place_block", description: "Place a block from your companion's inventory at an empty spot within 5 blocks.", inputSchema: { type: "object", properties: { bot: BOT, ...XYZ, item: { type: "string", description: "e.g. oak_planks" } }, required: ["bot", "x", "y", "z", "item"] } },
   { name: "attack", action: "attack", description: "Fight the nearest mob (optionally of one type, e.g. zombie) until it is gone. Waits up to 30 s.", inputSchema: { type: "object", properties: { bot: BOT, type: { type: "string" } }, required: ["bot"] } },
   { name: "give_item", action: "give_item", description: "Drop items from your companion's inventory at a player's feet (must be within 6 blocks).", inputSchema: { type: "object", properties: { bot: BOT, player: { type: "string" }, item: { type: "string" }, count: { type: "integer" } }, required: ["bot", "player", "item"] } },
+  { name: "wait_for_event", action: null, description: "Sleep until something happens in the game (a player chats or joins/leaves, a fight starts or ends, a companion gets hurt or stuck), then return those events. Use this in a loop when you are playing on your own, instead of polling. Returns an empty list after timeout_seconds.", inputSchema: { type: "object", properties: { bot: BOT, timeout_seconds: { type: "integer", description: "1-110, default 50" } }, required: ["bot"] } },
   { name: "scan_area", action: "scan", description: "List block types around your companion (radius 1-6) with the nearest position of each. Use it to find trees, ores, water, etc.", inputSchema: { type: "object", properties: { bot: BOT, radius: { type: "integer" } }, required: ["bot"] } },
 ];
 
 async function callTool(name, args = {}) {
   const t = tools.find((x) => x.name === name);
   if (!t) return { isError: true, text: `Unknown tool ${name}` };
+  if (t.name === "wait_for_event") return waitForEvent(String(args.bot ?? "anon"), args.timeout_seconds);
   if (!t.action) {
     if (!latestState) return { isError: true, text: "The game has not connected to the bridge yet." };
     return { text: JSON.stringify({ game_connected: gameOnline(), seconds_since_update: Math.round((Date.now() - lastSync) / 1000), game_error: gameError || undefined, ...latestState, recent_results: recentResults.slice(-8) }, null, 1) };
@@ -60,6 +66,23 @@ async function callTool(name, args = {}) {
   const { bot, ...rest } = args;
   const r = await enqueue(String(bot).slice(0, 24), t.action, rest, WAIT_MS[t.action] ?? WAIT_MS.default);
   return { isError: r.ok === false, text: JSON.stringify(r) };
+}
+
+function waitForEvent(bot, timeoutS = 50) {
+  const ms = Math.max(1, Math.min(110, Number(timeoutS) || 50)) * 1000;
+  const take = () => {
+    const from = cursors.get(bot) ?? 0;
+    const fresh = events.filter((e) => e.seq > from);
+    if (events.length) cursors.set(bot, events[events.length - 1].seq);
+    return fresh.map(({ seq, ...e }) => e);
+  };
+  const now = take();
+  if (now.length) return Promise.resolve({ text: JSON.stringify({ events: now }) });
+  return new Promise((resolve) => {
+    const done = () => { eventWaiters.delete(done); clearTimeout(t); resolve({ text: JSON.stringify({ events: take(), game_connected: gameOnline() }) }); };
+    const t = setTimeout(done, ms);
+    eventWaiters.add(done);
+  });
 }
 
 // ---------- MCP (JSON-RPC over HTTP POST) ----------
@@ -102,6 +125,10 @@ const server = http.createServer(async (req, res) => {
       latestState = body.state ?? latestState;
       gameError = body.last_error ?? "";
       lastSync = Date.now();
+      for (const ev of body.events ?? []) {
+        events.push({ seq: ++eventSeq, ...ev }); if (events.length > 200) events.shift();
+      }
+      if ((body.events ?? []).length) for (const w of [...eventWaiters]) w();
       for (const r of body.results ?? []) {
         recentResults.push(r); if (recentResults.length > 30) recentResults.shift();
         waiters.get(r.id)?.(r); waiters.delete(r.id);
@@ -122,7 +149,7 @@ const server = http.createServer(async (req, res) => {
       const out = await handleRpc(msg);
       return out ? send(res, 200, out, sessionHeader) : send(res, 202, undefined, sessionHeader);
     }
-    if (url.pathname === "/health") return send(res, 200, { ok: true, game_connected: gameOnline() });
+    if (url.pathname === "/health") return send(res, 200, { ok: true, game_connected: gameOnline(), players_online: gameOnline() ? (latestState?.players ?? []).map((p) => p.name) : [] });
     send(res, 404, { error: "not found" });
   } catch (err) {
     send(res, 500, { error: String(err) });

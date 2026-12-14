@@ -41,7 +41,7 @@ const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabiliti
 check("MCP initialize", init.serverInfo?.name === "minecraft-ai-companions");
 await fetch(MCP, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) }).then((r) => check("notification returns 202", r.status === 202));
 const list = await rpc("tools/list", {});
-check("tools/list", list.tools.length === 11, list.tools.map((t) => t.name).join(", "));
+check("tools/list", list.tools.length === 12, list.tools.map((t) => t.name).join(", "));
 
 await sleep(600);
 const s0 = await state();
