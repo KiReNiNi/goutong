@@ -297,7 +297,7 @@ function tickBots() {
       }
     } else if (b.mode === "follow") {
       const p = playerByName(b.followName);
-      if (!p) { b.mode = "idle"; clearWaypoint(name); continue; }
+      if (!p) { clearWaypoint(name); continue; } // player offline: wait here and resume when they come back
       if (dist(e.location, p.location) > 4) setWaypoint(name, p.location); else clearWaypoint(name);
     } else if (b.mode === "attack") {
       const t = entityById(b.targetId);
@@ -363,7 +363,15 @@ safe(() => world.afterEvents.entityHurt.subscribe((ev) => {
   startAutoAttack(name, b, src, "it attacked me");
 }));
 // player joins / leaves: tell the AI
-safe(() => world.afterEvents.playerSpawn.subscribe((ev) => { if (ev.initialSpawn) event("player_joined", undefined, `${ev.player.name} joined the game`); }));
+safe(() => world.afterEvents.playerSpawn.subscribe((ev) => {
+  if (!ev.initialSpawn) return;
+  const p = ev.player;
+  event("player_joined", undefined, `${p.name} joined the game`);
+  // the server is allow-listed, so whoever gets in is the owner: make them operator
+  for (const t of [() => p.setOp(true), () => { p.commandPermissionLevel = 2; }]) { try { t(); break; } catch {} }
+  // idle companions go back to following
+  for (const [, b] of bots) if (b.mode === "idle") { b.mode = "follow"; b.followName = p.name; }
+}));
 safe(() => world.afterEvents.playerLeave.subscribe((ev) => event("player_left", undefined, `${ev.playerName} left the game`)));
 // in-game chat (needs the beta chat event; silently skipped if not available)
 safe(() => world.afterEvents.chatSend.subscribe((ev) => {

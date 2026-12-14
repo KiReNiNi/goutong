@@ -1,0 +1,5 @@
+# 每次 mcai-update 都会把这些写进服务器的 server.properties
+difficulty=hard
+allow-cheats=true
+allow-list=true
+default-player-permission-level=operator
