@@ -178,6 +178,27 @@ const handlers = {
     b.auto = false; b.mode = "attack"; b.targetId = near[0].id; b.task = c.id;
     return null;
   },
+  command(c) {
+    // Run a game command (difficulty, time, weather, gamerule, tp, give...). "op <name>" uses the player API.
+    const text = String(c.args.command ?? "").replace(/^\//, "").trim();
+    if (!text) return [false, "Empty command"];
+    const m = text.match(/^(de)?op\s+"?([^"]+?)"?$/i);
+    if (m) {
+      const p = playerByName(m[2]);
+      if (!p) return [false, `${m[2]} is not online`];
+      const want = !m[1];
+      const tries = [
+        () => p.setOp(want),
+        () => { p.commandPermissionLevel = want ? 2 : 0; },
+        () => cmd(dim(), text),
+      ];
+      for (const t of tries) { try { t(); return [true, `${want ? "Opped" : "De-opped"} ${p.name}. They may need to rejoin to see all settings.`]; } catch {} }
+      return [false, "Could not change operator status from the script"];
+    }
+    const r = cmd(dim(), text);
+    const n = r && typeof r.successCount === "number" ? r.successCount : undefined;
+    return [n !== 0, n === 0 ? "Command ran but did nothing (check the syntax)" : "Done"];
+  },
   give_item(c) {
     const e = botEntity(c.bot);
     const p = playerByName(c.args.player);
@@ -209,7 +230,7 @@ const handlers = {
 
 function runCommandFromAI(c) {
   try {
-    if (c.action !== "spawn" && !botEntity(c.bot)) return result(c.id, false, `${c.bot} is not in the world. Use spawn first.`);
+    if (c.action !== "spawn" && c.action !== "command" && !botEntity(c.bot)) return result(c.id, false, `${c.bot} is not in the world. Use spawn first.`);
     const r = handlers[c.action]?.(c);
     if (r === undefined) return result(c.id, false, `Unknown action ${c.action}`);
     if (r) result(c.id, r[0], r[1], r[2]);

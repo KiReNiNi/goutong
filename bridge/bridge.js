@@ -5,6 +5,7 @@
 //   POST /mcp/<MCP_SECRET>     <- Claude / ChatGPT / Grok connectors (Streamable HTTP, JSON responses)
 import http from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
+import { spawn } from "node:child_process";
 
 const PORT = Number(process.env.PORT ?? 8787);
 const HOST = process.env.HOST ?? "127.0.0.1";
@@ -50,6 +51,8 @@ const tools = [
   { name: "attack", action: "attack", description: "Fight the nearest mob (optionally of one type, e.g. zombie) until it is gone. Waits up to 30 s.", inputSchema: { type: "object", properties: { bot: BOT, type: { type: "string" } }, required: ["bot"] } },
   { name: "give_item", action: "give_item", description: "Drop items from your companion's inventory at a player's feet (must be within 6 blocks).", inputSchema: { type: "object", properties: { bot: BOT, player: { type: "string" }, item: { type: "string" }, count: { type: "integer" } }, required: ["bot", "player", "item"] } },
   { name: "wait_for_event", action: null, description: "Sleep until something happens in the game (a player chats or joins/leaves, a fight starts or ends, a companion gets hurt or stuck), then return those events. Use this in a loop when you are playing on your own, instead of polling. Returns an empty list after timeout_seconds.", inputSchema: { type: "object", properties: { bot: BOT, timeout_seconds: { type: "integer", description: "1-110, default 50" } }, required: ["bot"] } },
+  { name: "run_command", action: "command", description: "Run a Minecraft game command on the server as admin, without a slash: e.g. 'difficulty easy', 'time set day', 'weather clear', 'gamerule keepinventory true', 'op <player>', 'tp <player> <x> <y> <z>'. Only do this when the player asks or clearly wants it.", inputSchema: { type: "object", properties: { bot: BOT, command: { type: "string" } }, required: ["command"] } },
+  { name: "update_server", action: null, description: "Pull the latest companion code from GitHub and restart the game server and this bridge (players get disconnected for ~20 s; reconnect and respawn your companion afterwards). Only when asked to update.", inputSchema: { type: "object", properties: {} } },
   { name: "scan_area", action: "scan", description: "List block types around your companion (radius 1-6) with the nearest position of each. Use it to find trees, ores, water, etc.", inputSchema: { type: "object", properties: { bot: BOT, radius: { type: "integer" } }, required: ["bot"] } },
 ];
 
@@ -57,14 +60,19 @@ async function callTool(name, args = {}) {
   const t = tools.find((x) => x.name === name);
   if (!t) return { isError: true, text: `Unknown tool ${name}` };
   if (t.name === "wait_for_event") return waitForEvent(String(args.bot ?? "anon"), args.timeout_seconds);
+  if (t.name === "update_server") {
+    try { spawn("systemd-run", ["--collect", "--quiet", "/usr/local/bin/mcai-update"], { detached: true, stdio: "ignore" }).unref(); }
+    catch (err) { return { isError: true, text: `Could not start the update: ${err}` }; }
+    return { text: "Update started. The server restarts in a few seconds; wait ~40 s, then check get_world_state." };
+  }
   if (!t.action) {
     if (!latestState) return { isError: true, text: "The game has not connected to the bridge yet." };
     return { text: JSON.stringify({ game_connected: gameOnline(), seconds_since_update: Math.round((Date.now() - lastSync) / 1000), game_error: gameError || undefined, ...latestState, recent_results: recentResults.slice(-8) }, null, 1) };
   }
-  if (!args.bot) return { isError: true, text: "bot is required" };
+  if (!args.bot && t.action !== "command") return { isError: true, text: "bot is required" };
   if (!gameOnline()) return { isError: true, text: "The game server is not connected right now." };
   const { bot, ...rest } = args;
-  const r = await enqueue(String(bot).slice(0, 24), t.action, rest, WAIT_MS[t.action] ?? WAIT_MS.default);
+  const r = await enqueue(String(bot ?? "server").slice(0, 24), t.action, rest, WAIT_MS[t.action] ?? WAIT_MS.default);
   return { isError: r.ok === false, text: JSON.stringify(r) };
 }
 

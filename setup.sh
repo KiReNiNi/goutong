@@ -127,6 +127,8 @@ else
   echo "⚠️ 脚本没连上，把下面几行截图给 Claude："; journalctl -u mcai-bds -n 30 --no-pager | grep -iE "error|script" | tail -8
 fi
 
+ln -sf $BASE/repo/update.sh /usr/local/bin/mcai-update; chmod +x $BASE/repo/update.sh
+
 say "8/8 开隧道（给 Claude 连接用）"
 if ! command -v cloudflared >/dev/null; then
   curl -fsSL -o /tmp/cf.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
