@@ -1,8 +1,9 @@
 #!/bin/bash
 # 一键安装：基岩版服务器 + AI 伙伴附加包 + 中转程序 + 隧道
 # 用法（在服务器上以 root 运行）：
-#   curl -fsSL https://raw.githubusercontent.com/KiReNiNi/goutong/main/setup.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/KiReNiNi/goutong/main/setup.sh -o /root/setup.sh && bash /root/setup.sh
 set -euo pipefail
+exec </dev/null   # nothing below may read from stdin
 BDS_URL="${BDS_URL:-https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-1.26.70.3.zip}"
 BASE=/opt/mcai
 REPO=https://github.com/KiReNiNi/goutong.git
@@ -32,7 +33,8 @@ sed -i 's/^view-distance=.*/view-distance=12/; s/^server-name=.*/server-name=Nin
 
 say "4/8 第一次启动，生成世界"
 if [ ! -f "$BASE/bds/worlds/Bedrock level/level.dat" ]; then
-  (LD_LIBRARY_PATH=. timeout 45 ./bedrock_server > /tmp/bds-first.log 2>&1 || true)
+  # give the server its own stdin so it can never read the rest of this script
+  (sleep 60 | LD_LIBRARY_PATH=. timeout 45 ./bedrock_server > /tmp/bds-first.log 2>&1 || true)
 fi
 W="$BASE/bds/worlds/Bedrock level"
 [ -f "$W/level.dat" ] || { echo "世界没有生成，看 /tmp/bds-first.log"; exit 1; }
