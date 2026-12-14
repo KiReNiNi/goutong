@@ -210,6 +210,39 @@ const handlers = {
     p.dimension.spawnItem(new ItemStack(id, n), p.location);
     return [true, `Gave ${n} ${id} to ${p.name}`];
   },
+  craft(c) {
+    const e = botEntity(c.bot);
+    const times = Math.max(1, Math.min(64, c.args.times ?? 1));
+    let made = 0, item = "", why = "";
+    for (let i = 0; i < times; i++) {
+      const r = craftOnce(e, String(c.args.item));
+      if (!r[0]) { why = r[1]; break; }
+      item = r[1]; made += r[2];
+    }
+    if (!made) return [false, `Couldn't craft: ${why}`, { inventory: inventorySummary(e) }];
+    return [true, `Made ${made} ${item}${why ? ` (stopped: ${why})` : ""}`, { inventory: inventorySummary(e) }];
+  },
+  cook(c) {
+    const e = botEntity(c.bot);
+    if (countMatching(e, eq("furnace")) < 1) return [false, "Need a furnace in my inventory to cook (craft one from 8 cobblestone)"];
+    const only = c.args.item ? String(c.args.item).replace(/^minecraft:/, "") : null;
+    let cooked = 0, fuelLeft = 0;
+    for (const [raw, done] of Object.entries(COOK)) {
+      if (only && only !== raw) continue;
+      const have = countMatching(e, eq(raw));
+      for (let i = 0; i < have; i++) {
+        if (fuelLeft <= 0) {
+          if (countMatching(e, isCoal)) { takeMatching(e, isCoal, 1); fuelLeft = 8; }
+          else if (countMatching(e, isPlanks)) { takeMatching(e, isPlanks, 1); fuelLeft = 1.5; }
+          else if (countMatching(e, (id) => !!woodOf(id))) { takeMatching(e, (id) => !!woodOf(id), 1); fuelLeft = 1.5; }
+          else break;
+        }
+        takeMatching(e, eq(raw), 1); giveItem(e, "minecraft:" + done, 1); fuelLeft--; cooked++;
+      }
+    }
+    if (!cooked) return [false, "Nothing cooked: no raw food/ore, or no fuel (coal, charcoal, planks or logs)", { inventory: inventorySummary(e) }];
+    return [true, `Cooked ${cooked} item(s)`, { inventory: inventorySummary(e) }];
+  },
   scan(c) {
     const e = botEntity(c.bot);
     const r = Math.max(1, Math.min(6, c.args.radius ?? 4));
@@ -237,6 +270,84 @@ function runCommandFromAI(c) {
   } catch (err) {
     result(c.id, false, `Error: ${err}`);
   }
+}
+
+
+// ---------- crafting & cooking (the companion has no crafting UI, so recipes live here) ----------
+const WOODS = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak", "crimson", "warped"];
+const isPlanks = (id) => id.endsWith("_planks");
+const isWool = (id) => /^minecraft:[a-z_]+_wool$/.test(id);
+const isCoal = (id) => id === "minecraft:coal" || id === "minecraft:charcoal";
+const isStoneMat = (id) => ["minecraft:cobblestone", "minecraft:cobbled_deepslate", "minecraft:blackstone"].includes(id);
+const eq = (x) => (id) => id === "minecraft:" + x;
+function woodOf(id) {
+  const m = id.match(/^minecraft:(?:stripped_)?([a-z_]+?)_(log|wood|stem|hyphae)$/);
+  return m && WOODS.includes(m[1]) ? m[1] : null;
+}
+function countMatching(e, pred) {
+  const inv = container(e); let n = 0;
+  if (inv) for (let i = 0; i < inv.size; i++) { const st = inv.getItem(i); if (st && pred(st.typeId)) n += st.amount; }
+  return n;
+}
+function takeMatching(e, pred, n) {
+  const inv = container(e); const used = {};
+  for (let i = 0; i < inv.size && n > 0; i++) {
+    const st = inv.getItem(i);
+    if (!st || !pred(st.typeId)) continue;
+    const use = Math.min(n, st.amount);
+    used[st.typeId] = (used[st.typeId] ?? 0) + use;
+    if (use === st.amount) inv.setItem(i, undefined); else { st.amount -= use; inv.setItem(i, st); }
+    n -= use;
+  }
+  return used;
+}
+function toolSet(prefix, mat) {
+  return {
+    [prefix + "_pickaxe"]: { needs: [[mat, 3], [eq("stick"), 2]] },
+    [prefix + "_axe"]: { needs: [[mat, 3], [eq("stick"), 2]] },
+    [prefix + "_sword"]: { needs: [[mat, 2], [eq("stick"), 1]] },
+    [prefix + "_shovel"]: { needs: [[mat, 1], [eq("stick"), 2]] },
+    [prefix + "_hoe"]: { needs: [[mat, 2], [eq("stick"), 2]] },
+  };
+}
+const RECIPES = {
+  stick: { needs: [[isPlanks, 2]], makes: 4 },
+  crafting_table: { needs: [[isPlanks, 4]] },
+  chest: { needs: [[isPlanks, 8]] },
+  furnace: { needs: [[isStoneMat, 8]] },
+  torch: { needs: [[isCoal, 1], [eq("stick"), 1]], makes: 4 },
+  bread: { needs: [[eq("wheat"), 3]] },
+  bed: { needs: [[isWool, 3], [isPlanks, 3]] },
+  shield: { needs: [[isPlanks, 6], [eq("iron_ingot"), 1]] },
+  bowl: { needs: [[isPlanks, 3]], makes: 4 },
+  ladder: { needs: [[eq("stick"), 7]], makes: 3 },
+  ...toolSet("wooden", isPlanks), ...toolSet("stone", isStoneMat),
+  ...toolSet("iron", eq("iron_ingot")), ...toolSet("diamond", eq("diamond")),
+};
+const COOK = {
+  beef: "cooked_beef", porkchop: "cooked_porkchop", chicken: "cooked_chicken", mutton: "cooked_mutton",
+  rabbit: "cooked_rabbit", cod: "cooked_cod", salmon: "cooked_salmon", potato: "baked_potato",
+  raw_iron: "iron_ingot", raw_gold: "gold_ingot", raw_copper: "copper_ingot", sand: "glass", cobblestone: "stone",
+};
+function craftOnce(e, name) {
+  const want = name.replace(/^minecraft:/, "");
+  if (want === "planks" || want.endsWith("_planks")) {
+    const wood = want === "planks" ? null : want.replace(/_planks$/, "");
+    const pred = (id) => { const w = woodOf(id); return w && (!wood || w === wood); };
+    if (countMatching(e, pred) < 1) return [false, `no ${wood ?? ""} logs`];
+    const used = takeMatching(e, pred, 1);
+    const w = woodOf(Object.keys(used)[0]);
+    giveItem(e, `minecraft:${w}_planks`, 4);
+    return [true, `minecraft:${w}_planks`, 4];
+  }
+  let r = RECIPES[want], out = "minecraft:" + want;
+  if (!r) return [false, `I don't know how to make ${want}. I can make: planks, ${Object.keys(RECIPES).join(", ")}`];
+  for (const [pred, n] of r.needs) if (countMatching(e, pred) < n) return [false, `not enough materials for ${want}`];
+  const used = {};
+  for (const [pred, n] of r.needs) Object.assign(used, takeMatching(e, pred, n));
+  if (want === "bed") { const wool = Object.keys(used).find(isWool); out = wool.replace(/_wool$/, "_bed"); }
+  giveItem(e, out, r.makes ?? 1);
+  return [true, out, r.makes ?? 1];
 }
 
 // ---------- inventory helpers ----------

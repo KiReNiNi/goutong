@@ -20,7 +20,7 @@
 - 游戏内喊话：“Claude 过来 / 停 / 打”，不用等 AI
 
 **大脑（AI，通过 MCP 工具）**
-get_world_state、wait_for_event、spawn_companion、say、go_to、follow_player、stop、mine_block、place_block、attack、give_item、scan_area
+get_world_state、wait_for_event、spawn_companion、say、go_to、follow_player、stop、mine_block、place_block、attack、give_item、scan_area、craft（不用工作台直接合成木板、木棍、工具、火把、面包、床等）、cook（背包里有熔炉和燃料就能烤肉、烧矿）
 每个工具传 `bot`（Claude / GPT / Grok）。`wait_for_event` 会一直等到有事发生（聊天、有人进出、开打、受伤、卡住），AI 不用一直轮询，省额度。
 
 ## 真服务器测试结果（BDS 1.26.70，2026-12-14）

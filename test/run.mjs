@@ -41,7 +41,7 @@ const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabiliti
 check("MCP initialize", init.serverInfo?.name === "minecraft-ai-companions");
 await fetch(MCP, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) }).then((r) => check("notification returns 202", r.status === 202));
 const list = await rpc("tools/list", {});
-check("tools/list", list.tools.length === 14, list.tools.map((t) => t.name).join(", "));
+check("tools/list", list.tools.length === 16, list.tools.map((t) => t.name).join(", "));
 
 await sleep(600);
 const s0 = await state();
@@ -67,6 +67,16 @@ await sleep(300);
 let c = await comp("Claude");
 check("logs picked up into inventory", c.inventory["minecraft:oak_log"] === 2, JSON.stringify(c.inventory));
 
+r = await tool("craft", { bot: "Claude", item: "planks" });
+check("craft planks from a log", r.data.ok === true && r.data.data.inventory["minecraft:oak_planks"] === 4, r.data.msg);
+r = await tool("craft", { bot: "Claude", item: "stick" });
+check("craft sticks", r.data.ok === true && r.data.data.inventory["minecraft:stick"] === 4, r.data.msg);
+r = await tool("craft", { bot: "Claude", item: "crafting_table" });
+check("refuses table without enough planks", r.data.ok === false, r.data.msg);
+r = await tool("craft", { bot: "Claude", item: "magic_wand" });
+check("unknown recipe explained", r.data.ok === false && r.data.msg.includes("I can make"), r.data.msg.slice(0, 60));
+r = await tool("cook", { bot: "Claude" });
+check("cook needs a furnace", r.data.ok === false, r.data.msg);
 r = await tool("place_block", { bot: "Claude", x: 8, y: 64, z: 6, item: "oak_log" });
 check("place a log", r.data.ok === true && fake.overworld.blockAt({ x: 8, y: 64, z: 6 }) === "minecraft:oak_log", r.data.msg);
 
@@ -81,8 +91,8 @@ await sleep(1500);
 c = await comp("Claude");
 const pd = Math.hypot(c.location.x - 0, c.location.z - 0);
 check("Claude came back to 妮妮", pd <= 4.5, `distance ${pd.toFixed(1)}`);
-r = await tool("give_item", { bot: "Claude", player: "妮妮", item: "oak_log", count: 1 });
-check("give a log to 妮妮", r.data.ok === true, r.data.msg);
+r = await tool("give_item", { bot: "Claude", player: "妮妮", item: "stick", count: 1 });
+check("give a stick to 妮妮", r.data.ok === true, r.data.msg);
 
 const zombie = fake.spawnZombie({ x: 6, y: 64, z: -4 });
 r = await tool("attack", { bot: "GPT", type: "zombie" });
