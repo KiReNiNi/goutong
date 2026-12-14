@@ -1,0 +1,5 @@
+# 要装进服务器的模组，一行一个下载地址。越靠上优先级越高。
+# 删掉某一行再运行 mcai-update，那个模组就会被卸掉。
+
+# Bedrock Reimagined v1.1（新生物、Boss、建筑、魔法、自带画面包）  https://www.curseforge.com/minecraft-bedrock/addons/bedrock-reimagined
+https://mediafilez.forgecdn.net/files/9816/815/Bedrock_Reimagined_v1.1.mcaddon

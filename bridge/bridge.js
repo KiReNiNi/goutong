@@ -6,6 +6,12 @@
 import http from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+
+// what the last mcai-update did (packs installed, errors) — written by update.sh
+function serverInfo() {
+  try { return readFileSync("/opt/mcai/status.txt", "utf8").slice(-4000); } catch { return undefined; }
+}
 
 const PORT = Number(process.env.PORT ?? 8787);
 const HOST = process.env.HOST ?? "127.0.0.1";
@@ -66,8 +72,8 @@ async function callTool(name, args = {}) {
     return { text: "Update started. The server restarts in a few seconds; wait ~40 s, then check get_world_state." };
   }
   if (!t.action) {
-    if (!latestState) return { isError: true, text: "The game has not connected to the bridge yet." };
-    return { text: JSON.stringify({ game_connected: gameOnline(), seconds_since_update: Math.round((Date.now() - lastSync) / 1000), game_error: gameError || undefined, ...latestState, recent_results: recentResults.slice(-8) }, null, 1) };
+    if (!latestState) return { isError: true, text: JSON.stringify({ error: "The game has not connected to the bridge yet.", server_info: serverInfo() }, null, 1) };
+    return { text: JSON.stringify({ game_connected: gameOnline(), seconds_since_update: Math.round((Date.now() - lastSync) / 1000), game_error: gameError || undefined, ...latestState, recent_results: recentResults.slice(-8), server_info: serverInfo() }, null, 1) };
   }
   if (!args.bot && t.action !== "command") return { isError: true, text: "bot is required" };
   if (!gameOnline()) return { isError: true, text: "The game server is not connected right now." };

@@ -47,3 +47,10 @@ get_world_state、wait_for_event、spawn_companion、say、go_to、follow_player
 8. 开放 UDP 19132，iPhone 国际版用 IP 加入
 
 注意：`@minecraft/server` 用的是测试版 `2.13.0-beta`（为了读聊天），它和游戏版本绑定，服务器升级后可能要改这个版本号。
+
+## 模组（附加包）
+
+- 在 `addons/addons.txt` 里一行写一个 .mcaddon/.mcpack 的下载地址（越靠上优先级越高），然后运行 `mcai-update`
+- 服务器会自己下载、拆包、装好，并在世界里启用；删掉一行再更新就卸掉
+- 换世界：改 `server-settings.txt` 里的 `level-name`。新世界沿用旧世界的 level.dat（保留 Beta API 实验），地形重新生成
+- 每次更新的结果（装了哪些包、服务器版本、报错）写在 `/opt/mcai/status.txt`，AI 调 `get_world_state` 能在 `server_info` 里看到
