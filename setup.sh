@@ -3,7 +3,6 @@
 # 用法（在服务器上以 root 运行）：
 #   curl -fsSL https://raw.githubusercontent.com/KiReNiNi/goutong/main/setup.sh -o /root/setup.sh && bash /root/setup.sh
 set -euo pipefail
-exec </dev/null   # nothing below may read from stdin
 BDS_URL="${BDS_URL:-https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-1.26.70.3.zip}"
 BASE=/opt/mcai
 REPO=https://github.com/KiReNiNi/goutong.git
@@ -14,8 +13,8 @@ say() { echo -e "\n\033[1;35m==> $*\033[0m"; }
 
 say "1/8 安装需要的软件"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq unzip curl git nodejs python3 ca-certificates >/dev/null
+apt-get update -qq </dev/null
+apt-get install -y -qq unzip curl git nodejs python3 ca-certificates >/dev/null </dev/null
 node -v
 
 say "2/8 下载代码"
@@ -131,7 +130,7 @@ fi
 say "8/8 开隧道（给 Claude 连接用）"
 if ! command -v cloudflared >/dev/null; then
   curl -fsSL -o /tmp/cf.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
-  dpkg -i /tmp/cf.deb >/dev/null && rm /tmp/cf.deb
+  dpkg -i /tmp/cf.deb >/dev/null </dev/null && rm /tmp/cf.deb
 fi
 cat > /etc/systemd/system/mcai-tunnel.service <<EOF
 [Unit]
