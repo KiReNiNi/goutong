@@ -1,0 +1,3 @@
+entity.aic:companion.name=AI Companion
+item.spawn_egg.entity.aic:companion.name=AI Companion
+entity.aic:waypoint.name=Waypoint

@@ -1,0 +1,18 @@
+{
+  "format_version": "1.10.0",
+  "minecraft:client_entity": {
+    "description": {
+      "identifier": "aic:companion",
+      "materials": { "default": "entity_alphatest" },
+      "textures": { "default": "textures/entity/steve" },
+      "geometry": { "default": "geometry.humanoid.custom" },
+      "animations": {
+        "move": "animation.humanoid.move",
+        "look_at_target": "animation.humanoid.look_at_target.default"
+      },
+      "scripts": { "animate": ["move", "look_at_target"] },
+      "render_controllers": ["controller.render.default"],
+      "spawn_egg": { "base_color": "#f7b5d1", "overlay_color": "#ffffff" }
+    }
+  }
+}

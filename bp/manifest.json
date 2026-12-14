@@ -1,0 +1,26 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "AI Companions BP",
+    "description": "Lets AI assistants control companion characters through a bridge",
+    "uuid": "8e6caa2f-efea-4b3d-919a-5df34c252922",
+    "version": [1, 0, 0],
+    "min_engine_version": [1, 21, 0]
+  },
+  "modules": [
+    { "type": "data", "uuid": "c5f31c80-c734-4fd9-83f5-d1f09fad2b47", "version": [1, 0, 0] },
+    {
+      "type": "script",
+      "language": "javascript",
+      "uuid": "bd11ef06-4e69-4324-8021-ecf5ba03d21f",
+      "version": [1, 0, 0],
+      "entry": "scripts/main.js"
+    }
+  ],
+  "dependencies": [
+    { "uuid": "f4ccf182-53e4-4bd9-b72d-19212593c767", "version": [1, 0, 0] },
+    { "module_name": "@minecraft/server", "version": "1.17.0" },
+    { "module_name": "@minecraft/server-net", "version": "1.0.0-beta" },
+    { "module_name": "@minecraft/server-admin", "version": "1.0.0-beta" }
+  ]
+}

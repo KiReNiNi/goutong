@@ -1,0 +1,132 @@
+#!/usr/bin/env node
+// Bridge between Bedrock Dedicated Server (the add-on script) and AI apps (MCP).
+// No dependencies. Run: GAME_SECRET=... MCP_SECRET=... node bridge.js
+//   POST /game/sync            <- the add-on script, every second (header X-Game-Secret)
+//   POST /mcp/<MCP_SECRET>     <- Claude / ChatGPT / Grok connectors (Streamable HTTP, JSON responses)
+import http from "node:http";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+
+const PORT = Number(process.env.PORT ?? 8787);
+const HOST = process.env.HOST ?? "127.0.0.1";
+const GAME_SECRET = process.env.GAME_SECRET ?? "change-me";
+const MCP_SECRET = process.env.MCP_SECRET ?? "change-me-too";
+const WAIT_MS = { default: 8000, go_to: 30000, attack: 30000 };
+
+let latestState = null;
+let lastSync = 0;
+let gameError = "";
+const queue = [];              // commands waiting to be picked up by the game
+const waiters = new Map();     // command id -> resolve()
+const recentResults = [];      // last few results, for get_world_state
+
+const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
+const gameOnline = () => Date.now() - lastSync < 5000;
+
+function enqueue(bot, action, args, waitMs) {
+  const id = randomUUID();
+  queue.push({ id, bot, action, args });
+  return new Promise((resolve) => {
+    const t = setTimeout(() => { waiters.delete(id); resolve({ ok: null, msg: "No reply from the game yet. The action may still be running; check get_world_state." }); }, waitMs);
+    waiters.set(id, (r) => { clearTimeout(t); resolve(r); });
+  });
+}
+
+// ---------- MCP tool definitions ----------
+const BOT = { type: "string", description: "Your companion's name, e.g. Claude, GPT or Grok. Each AI controls its own companion." };
+const XYZ = { x: { type: "integer" }, y: { type: "integer" }, z: { type: "integer" } };
+const tools = [
+  { name: "get_world_state", action: null, description: "See the game: players and their positions/health, your companion's position, health, inventory, mode and nearby mobs, time of day. Call this first and whenever you need to look around.", inputSchema: { type: "object", properties: {} } },
+  { name: "spawn_companion", action: "spawn", description: "Bring your companion into the world next to a player. Do this once before other actions.", inputSchema: { type: "object", properties: { bot: BOT, near_player: { type: "string", description: "Player name; omit for the first online player" } }, required: ["bot"] } },
+  { name: "say", action: "say", description: "Say something in the in-game chat as your companion.", inputSchema: { type: "object", properties: { bot: BOT, text: { type: "string" } }, required: ["bot", "text"] } },
+  { name: "go_to", action: "go_to", description: "Walk to a block position. Waits until arrival (up to 30 s).", inputSchema: { type: "object", properties: { bot: BOT, ...XYZ }, required: ["bot", "x", "y", "z"] } },
+  { name: "follow_player", action: "follow", description: "Keep following a player until stop is called.", inputSchema: { type: "object", properties: { bot: BOT, player: { type: "string" } }, required: ["bot"] } },
+  { name: "stop", action: "stop", description: "Stop walking, following or fighting.", inputSchema: { type: "object", properties: { bot: BOT }, required: ["bot"] } },
+  { name: "mine_block", action: "mine_block", description: "Break a block within 5 blocks of your companion and pick up the drops (e.g. chop a log).", inputSchema: { type: "object", properties: { bot: BOT, ...XYZ }, required: ["bot", "x", "y", "z"] } },
+  { name: "place_block", action: "place_block", description: "Place a block from your companion's inventory at an empty spot within 5 blocks.", inputSchema: { type: "object", properties: { bot: BOT, ...XYZ, item: { type: "string", description: "e.g. oak_planks" } }, required: ["bot", "x", "y", "z", "item"] } },
+  { name: "attack", action: "attack", description: "Fight the nearest mob (optionally of one type, e.g. zombie) until it is gone. Waits up to 30 s.", inputSchema: { type: "object", properties: { bot: BOT, type: { type: "string" } }, required: ["bot"] } },
+  { name: "give_item", action: "give_item", description: "Drop items from your companion's inventory at a player's feet (must be within 6 blocks).", inputSchema: { type: "object", properties: { bot: BOT, player: { type: "string" }, item: { type: "string" }, count: { type: "integer" } }, required: ["bot", "player", "item"] } },
+  { name: "scan_area", action: "scan", description: "List block types around your companion (radius 1-6) with the nearest position of each. Use it to find trees, ores, water, etc.", inputSchema: { type: "object", properties: { bot: BOT, radius: { type: "integer" } }, required: ["bot"] } },
+];
+
+async function callTool(name, args = {}) {
+  const t = tools.find((x) => x.name === name);
+  if (!t) return { isError: true, text: `Unknown tool ${name}` };
+  if (!t.action) {
+    if (!latestState) return { isError: true, text: "The game has not connected to the bridge yet." };
+    return { text: JSON.stringify({ game_connected: gameOnline(), seconds_since_update: Math.round((Date.now() - lastSync) / 1000), game_error: gameError || undefined, ...latestState, recent_results: recentResults.slice(-8) }, null, 1) };
+  }
+  if (!args.bot) return { isError: true, text: "bot is required" };
+  if (!gameOnline()) return { isError: true, text: "The game server is not connected right now." };
+  const { bot, ...rest } = args;
+  const r = await enqueue(String(bot).slice(0, 24), t.action, rest, WAIT_MS[t.action] ?? WAIT_MS.default);
+  return { isError: r.ok === false, text: JSON.stringify(r) };
+}
+
+// ---------- MCP (JSON-RPC over HTTP POST) ----------
+async function handleRpc(msg) {
+  const { id, method, params } = msg;
+  if (id === undefined) return null; // notification
+  const ok = (result) => ({ jsonrpc: "2.0", id, result });
+  switch (method) {
+    case "initialize":
+      return ok({ protocolVersion: params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "minecraft-ai-companions", version: "0.1.0" }, instructions: "You control a companion character in a Minecraft Bedrock world shared with the user. Use get_world_state to look around, then act." });
+    case "ping": return ok({});
+    case "tools/list": return ok({ tools: tools.map(({ action, ...t }) => t) });
+    case "tools/call": {
+      const r = await callTool(params?.name, params?.arguments);
+      return ok({ content: [{ type: "text", text: r.text }], isError: !!r.isError });
+    }
+    default: return { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } };
+  }
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let s = "";
+    req.on("data", (c) => { s += c; if (s.length > 2e6) req.destroy(); });
+    req.on("end", () => resolve(s));
+    req.on("error", reject);
+  });
+}
+function send(res, code, obj, headers = {}) {
+  res.writeHead(code, { "Content-Type": "application/json", ...headers });
+  res.end(obj === undefined ? "" : JSON.stringify(obj));
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, "http://x");
+    if (req.method === "POST" && url.pathname === "/game/sync") {
+      if (!same(req.headers["x-game-secret"] ?? "", GAME_SECRET)) return send(res, 403, { error: "bad secret" });
+      const body = JSON.parse((await readBody(req)) || "{}");
+      latestState = body.state ?? latestState;
+      gameError = body.last_error ?? "";
+      lastSync = Date.now();
+      for (const r of body.results ?? []) {
+        recentResults.push(r); if (recentResults.length > 30) recentResults.shift();
+        waiters.get(r.id)?.(r); waiters.delete(r.id);
+      }
+      return send(res, 200, { commands: queue.splice(0, 20) });
+    }
+    if (url.pathname === `/mcp/${MCP_SECRET}`) {
+      if (req.method === "GET") return send(res, 405, { error: "SSE stream not supported; use POST" }, { Allow: "POST" });
+      if (req.method === "DELETE") return send(res, 200, {});
+      if (req.method !== "POST") return send(res, 405, {});
+      let msg;
+      try { msg = JSON.parse(await readBody(req)); } catch { return send(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }); }
+      const sessionHeader = { "Mcp-Session-Id": req.headers["mcp-session-id"] ?? randomUUID() };
+      if (Array.isArray(msg)) {
+        const out = (await Promise.all(msg.map(handleRpc))).filter(Boolean);
+        return out.length ? send(res, 200, out, sessionHeader) : send(res, 202, undefined, sessionHeader);
+      }
+      const out = await handleRpc(msg);
+      return out ? send(res, 200, out, sessionHeader) : send(res, 202, undefined, sessionHeader);
+    }
+    if (url.pathname === "/health") return send(res, 200, { ok: true, game_connected: gameOnline() });
+    send(res, 404, { error: "not found" });
+  } catch (err) {
+    send(res, 500, { error: String(err) });
+  }
+});
+
+server.listen(PORT, HOST, () => console.log(`bridge on http://${HOST}:${PORT}  (MCP path /mcp/${MCP_SECRET.slice(0, 3)}…)`));
