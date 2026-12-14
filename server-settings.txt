@@ -6,4 +6,4 @@ default-player-permission-level=operator
 # 进服时必须下载模组的材质，不然新生物会变成方块
 texturepacks-required=true
 # 装模组后的新世界（旧世界 "Bedrock level" 留着没删）
-level-name=Nini Mods
+level-name=Nini World

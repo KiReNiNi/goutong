@@ -7,6 +7,8 @@ STATUS=$BASE/status.txt
 ln -sf $BASE/repo/update.sh /usr/local/bin/mcai-update
 git -C $BASE/repo fetch -q origin && git -C $BASE/repo reset -q --hard origin/main
 chmod +x $BASE/repo/update.sh
+# bash keeps running the old copy of this file after the reset above; switch to the new one
+if [ "$MCAI_REEXEC" != 1 ]; then MCAI_REEXEC=1 exec bash $BASE/repo/update.sh; fi
 cd $BASE/bds
 { echo "update started $(date '+%F %T')"; echo "repo $(git -C $BASE/repo log --oneline -1)"; } > $STATUS
 rm -rf behavior_packs/aic_bp resource_packs/aic_rp
@@ -24,14 +26,9 @@ done < $BASE/repo/server-settings.txt
 LEVEL=$(grep '^level-name=' server.properties | cut -d= -f2-)
 W="$BASE/bds/worlds/$LEVEL"
 OLD="$BASE/bds/worlds/Bedrock level"
-# a world folder the server made on its own (not by this script) is thrown away and made again here
-if [ "$W" != "$OLD" ] && [ -d "$W" ] && [ ! -f "$W/.mcai_created" ]; then
-  rm -rf "$W"; echo "removed world '$LEVEL' that the server made without the add-ons" >> $STATUS
-fi
 mkdir -p "$W"
 if [ ! -f "$W/level.dat" ] && [ -f "$OLD/level.dat" ]; then
   cp "$OLD/level.dat" "$W/level.dat"
-  touch "$W/.mcai_created"
   echo "new world '$LEVEL' created from old level.dat" >> $STATUS
 fi
 python3 $BASE/repo/tools/nbt_le.py "$W/level.dat" >/dev/null 2>&1 || true
