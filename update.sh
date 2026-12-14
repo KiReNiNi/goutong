@@ -24,9 +24,14 @@ done < $BASE/repo/server-settings.txt
 LEVEL=$(grep '^level-name=' server.properties | cut -d= -f2-)
 W="$BASE/bds/worlds/$LEVEL"
 OLD="$BASE/bds/worlds/Bedrock level"
+# a world folder the server made on its own (not by this script) is thrown away and made again here
+if [ "$W" != "$OLD" ] && [ -d "$W" ] && [ ! -f "$W/.mcai_created" ]; then
+  rm -rf "$W"; echo "removed world '$LEVEL' that the server made without the add-ons" >> $STATUS
+fi
 mkdir -p "$W"
 if [ ! -f "$W/level.dat" ] && [ -f "$OLD/level.dat" ]; then
   cp "$OLD/level.dat" "$W/level.dat"
+  touch "$W/.mcai_created"
   echo "new world '$LEVEL' created from old level.dat" >> $STATUS
 fi
 python3 $BASE/repo/tools/nbt_le.py "$W/level.dat" >/dev/null 2>&1 || true
