@@ -99,7 +99,7 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 systemctl enable -q --now mcai-bridge mcai-bds
-command -v ufw >/dev/null && ufw allow 19132/udp >/dev/null 2>&1 || true
+command -v ufw >/dev/null && { ufw allow 19132/udp; ufw allow 19132/tcp; } >/dev/null 2>&1 || true  # 新版 BDS 先走 TCP 信令再走 UDP
 
 say "7/8 检查脚本有没有连上（脚本接口版本不对会自动换一个试）"
 ok=0
