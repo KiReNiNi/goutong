@@ -25,6 +25,9 @@ S = HEIGHT / (FLOOR - TOP)  # model px per picture px
 # rows in the picture where parts start/end
 ROW_NECK, ROW_SPROUT, ROW_WAIST, ROW_HEM = 342, 84, 522, 786
 ROW_CAPE0, ROW_CAPE1 = 365, 792
+ROW_HAIR0 = 172        # circlet bottom: hair below this swings
+HAIR_BACK_Z = 3.0      # behind this (model z) = back hair
+HAIR_SIDE_X = 4.6      # outside this = side locks
 
 img = np.array(Image.open(REF).convert('RGB')).astype(np.float32)
 bgc = np.array([252, 234, 228], np.float32)
@@ -55,14 +58,30 @@ M, F, CX = {}, {}, {}
 for k in PANELS:
     M[k], F[k], CX[k] = panel(k)
 
-def col_of(view, u):  # model coordinate (x for front/back, z for side) -> picture column in the panel
+HAIR_KX = float(os.environ.get('HAIR_KX', 1))  # <1 squeezes the hair sideways (face stays the same)
+HAIR_KZ = float(os.environ.get('HAIR_KZ', 1))  # <1 squeezes the hair front-to-back (behind the face)
+FACE_HALF = 3.6
+_front_col = {r: (np.nonzero(M['side'][r])[0].min() if M['side'][r].any() else 0) for r in range(M['side'].shape[0])}
+
+def warp(view, u, y):
+    """model coordinate -> coordinate in the picture (undo the hair squeeze on head rows)"""
+    r = int(round(row_of(y)))
+    if r >= ROW_NECK + 12: return u
+    if view == 'side':
+        zf = (_front_col.get(r, 0) - CX['side']) * S
+        return zf + (u - zf) / HAIR_KZ if u > zf else u
+    a = abs(u)
+    return math.copysign(FACE_HALF + (a - FACE_HALF) / HAIR_KX, u) if a > FACE_HALF else u
+
+def col_of(view, u, y=None):  # model coordinate (x for front/back, z for side) -> picture column in the panel
+    if y is not None: u = warp(view, u, y)
     return CX[view] + u / S
 
 def row_of(y):
     return FLOOR - y / S
 
 def sample(view, u, y):
-    c = np.clip(col_of(view, u), 0, F[view].shape[1] - 1.001)
+    c = np.clip(col_of(view, u, y), 0, F[view].shape[1] - 1.001)
     r = np.clip(row_of(y), 0, F[view].shape[0] - 1.001)
     c0, r0 = int(c), int(r); fc, fr = c - c0, r - r0
     f = F[view]
@@ -82,7 +101,6 @@ _hh = nd.binary_erosion(_hh, iterations=3)
 _, (_hy, _hx) = nd.distance_transform_edt(~_hh, return_indices=True)
 _side_soft = np.stack([nd.gaussian_filter(_side[..., k], 0.8) for k in range(3)], -1)
 
-_front_col = {r: (np.nonzero(M['side'][r])[0].min() if M['side'][r].any() else 0) for r in range(M['side'].shape[0])}
 SKIN = np.array([252, 224, 208], np.float32)
 
 def _skinish(p):
@@ -94,16 +112,16 @@ def side_sample(z, y, x=None):
     r = int(round(row_of(y)))
     if x is not None and ROW_SPROUT < r < ROW_NECK + 15 and not _hairish(c):
         # front edge of the side wall: keep the face profile (cheek), but no second eye
-        if (col_of('side', z) - _front_col[r]) * S < 1.6:
+        if (col_of('side', z, y) - _front_col[r]) * S < 1.6:
             return c if _skinish(c) else SKIN
     if x is not None and row_of(y) < ROW_NECK + 15 and not _hairish(c):
         if abs(x) > 3.6 or _hairish(sample('front', x, y)):
-            r = int(np.clip(round(row_of(y)), 0, _hh.shape[0] - 1)); cc = int(np.clip(round(col_of('side', z)), 0, _hh.shape[1] - 1))
+            r = int(np.clip(round(row_of(y)), 0, _hh.shape[0] - 1)); cc = int(np.clip(round(col_of('side', z, y)), 0, _hh.shape[1] - 1))
             return _side_soft[_hy[r, cc], _hx[r, cc]]
     return c
 
 def inside(view, u, y):
-    c, r = int(round(col_of(view, u))), int(round(row_of(y)))
+    c, r = int(round(col_of(view, u, y))), int(round(row_of(y)))
     m = M[view]
     return 0 <= r < m.shape[0] and 0 <= c < m.shape[1] and m[r, c]
 
@@ -150,7 +168,12 @@ for j in range(NY):
                     occ[j, i, k] = False; continue
                 bone[j, i, k] = 'cape'; continue
             if r < ROW_SPROUT: b = 'sprout'
-            elif r < ROW_NECK: b = 'head'
+            elif r < ROW_NECK:
+                b = 'head'
+                if r > ROW_HAIR0:  # loose hair below the circlet can swing
+                    if z > HAIR_BACK_Z: b = 'hairBack'
+                    elif x < -HAIR_SIDE_X: b = 'hairRight'
+                    elif x > HAIR_SIDE_X: b = 'hairLeft'
             elif r < ROW_WAIST: b = 'body'
             elif r < ROW_HEM: b = 'skirt'
             else: b = 'rightLeg' if x < 0 else 'leftLeg'
@@ -278,7 +301,7 @@ def colour(face, b, x, y, z, inner, nbone):
     if face in ('east', 'west'): return side_sample(z, y, x)
     if face == 'up':
         r = int(round(row_of(y - VOX / 2)))
-        if (col_of('side', z) - _front_col.get(r, 0)) * S < 1.0:  # ledge on the front: continue the front picture
+        if (col_of('side', z, y - VOX / 2) - _front_col.get(r, 0)) * S < 1.0:  # ledge on the front: continue the front picture
             return sample('front', x, y - VOX / 2) * 0.9
         return side_sample(z, y - VOX / 2, x) * 0.88
     return (sample('front', x, y) * 0.5 + side_sample(z, y, x) * 0.5) * 0.6
@@ -310,6 +333,9 @@ def bones_def():
         ('waist', None, [0, y(ROW_WAIST), 0]),
         ('body', 'waist', [0, y(ROW_WAIST), 0]),
         ('head', 'body', [0, y(ROW_NECK), 0]),
+        ('hairBack', 'head', [0, y(ROW_HAIR0), HAIR_BACK_Z]),
+        ('hairRight', 'head', [-HAIR_SIDE_X, y(ROW_HAIR0), 0]),
+        ('hairLeft', 'head', [HAIR_SIDE_X, y(ROW_HAIR0), 0]),
         ('sprout', 'head', [0, y(ROW_SPROUT), 0]),
         ('cape', 'body', [0, y(ROW_CAPE0), round(czt, 3)]),
         ('skirt', 'body', [0, y(ROW_WAIST), 0]),

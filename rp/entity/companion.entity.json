@@ -20,7 +20,8 @@
     "doudou_walk": "animation.aic.doudou.walk",
     "cape": "animation.aic.doudou.cape",
     "skirt": "animation.aic.doudou.skirt",
-    "idle": "animation.aic.doudou.idle"
+    "idle": "animation.aic.doudou.idle",
+    "hair": "animation.aic.doudou.hair"
    },
    "scripts": {
     "pre_animation": [
@@ -42,6 +43,9 @@
      },
      {
       "idle": "query.property('aic:skin') == 1"
+     },
+     {
+      "hair": "query.property('aic:skin') == 1"
      }
     ]
    },

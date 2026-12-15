@@ -6,7 +6,8 @@ BONES = []
 
 def rot(rx, ry, rz):
     # Bedrock: +x pitches the -z (front) side downward
-    ax, ay, az = map(math.radians, (rx, ry, rz))
+    # Bedrock: +z swings the bottom of the character's right side (-x) outward (vanilla arm bob)
+    ax, ay, az = map(math.radians, (rx, ry, -rz))
     Rx = np.array([[1, 0, 0], [0, math.cos(ax), math.sin(ax)], [0, -math.sin(ax), math.cos(ax)]])
     Ry = np.array([[math.cos(ay), 0, math.sin(ay)], [0, 1, 0], [-math.sin(ay), 0, math.cos(ay)]])
     Rz = np.array([[math.cos(az), -math.sin(az), 0], [math.sin(az), math.cos(az), 0], [0, 0, 1]])

@@ -100,6 +100,32 @@
      ]
     }
    }
+  },
+  "animation.aic.doudou.hair": {
+   "loop": true,
+   "bones": {
+    "hairBack": {
+     "rotation": [
+      "math.clamp(query.modified_move_speed, 0, 1) * 18 + math.abs(variable.tcos0) * 0.08 + math.sin(query.life_time * 120) * 1.2",
+      0,
+      0
+     ]
+    },
+    "hairRight": {
+     "rotation": [
+      0,
+      0,
+      "math.clamp(query.modified_move_speed, 0, 1) * 6 + math.sin(query.life_time * 620) * 2 * math.clamp(query.modified_move_speed, 0, 1) + math.sin(query.life_time * 95) * 0.8"
+     ]
+    },
+    "hairLeft": {
+     "rotation": [
+      0,
+      0,
+      "-(math.clamp(query.modified_move_speed, 0, 1) * 6 + math.sin(query.life_time * 620 + 90) * 2 * math.clamp(query.modified_move_speed, 0, 1) + math.sin(query.life_time * 95 + 40) * 0.8)"
+     ]
+    }
+   }
   }
  }
 }
