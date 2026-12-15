@@ -243,6 +243,114 @@ const handlers = {
     if (!cooked) return [false, "Nothing cooked: no raw food/ore, or no fuel (coal, charcoal, planks or logs)", { inventory: inventorySummary(e) }];
     return [true, `Cooked ${cooked} item(s)`, { inventory: inventorySummary(e) }];
   },
+  equip(c) {
+    const e = botEntity(c.bot);
+    if (c.args.item) {
+      const id = c.args.item.includes(":") ? c.args.item : "minecraft:" + c.args.item;
+      const r = equipItem(e, id);
+      return [r[0], r[1], { equipment: getEquip(e) }];
+    }
+    const done = equipBest(e);
+    return [true, done.length ? `Equipped ${done.join(", ")}` : "Already wearing my best gear", { equipment: getEquip(e), armor_points: armorPoints(getEquip(e)), attack_damage: attackDamage(e) }];
+  },
+  unequip(c) {
+    const e = botEntity(c.bot);
+    const q = getEquip(e), slots = c.args.slot && c.args.slot !== "all" ? [c.args.slot] : Object.keys(q);
+    const out = [];
+    for (const sl of slots) if (q[sl]) { giveItem(e, q[sl], 1); out.push(q[sl]); delete q[sl]; }
+    setEquip(e, q);
+    return [true, out.length ? `Took off ${out.join(", ")} (now in my inventory)` : "Nothing to take off"];
+  },
+  eat(c) {
+    const e = botEntity(c.bot);
+    const item = c.args.item ? String(c.args.item) : undefined;
+    if (item && /potion/.test(item)) return drinkPotion(e);
+    const r = eatFood(e, item);
+    return [r[0], r[1], { health: safe(() => Math.round(e.getComponent("minecraft:health").currentValue)) }];
+  },
+  drink(c) {
+    const e = botEntity(c.bot);
+    const r = drinkPotion(e, c.args.kind ? String(c.args.kind).toLowerCase() : undefined);
+    return [r[0], r[1], { health: safe(() => Math.round(e.getComponent("minecraft:health").currentValue)) }];
+  },
+  chest(c) {
+    const e = botEntity(c.bot);
+    const { x, y, z } = c.args;
+    if (dist(e.location, { x: x + 0.5, y: y + 0.5, z: z + 0.5 }) > REACH) return [false, "Too far away. Use go_to first."];
+    const bl = e.dimension.getBlock({ x, y, z });
+    const box = safe(() => bl.getComponent("minecraft:inventory")?.container);
+    if (!box) return [false, `${bl?.typeId ?? "That block"} has no storage`];
+    const want = c.args.item ? (c.args.item.includes(":") ? c.args.item : "minecraft:" + c.args.item) : null;
+    let max = c.args.count ?? 9999, moved = 0;
+    const [from, to] = c.args.action === "take" ? [box, container(e)] : [container(e), box];
+    if (c.args.action === "look") {
+      const out = {};
+      for (let i = 0; i < box.size; i++) { const st = box.getItem(i); if (st) out[st.typeId] = (out[st.typeId] ?? 0) + st.amount; }
+      return [true, `Looked in ${bl.typeId}`, { contents: out }];
+    }
+    for (let i = 0; i < from.size && max > 0; i++) {
+      const st = from.getItem(i);
+      if (!st || (want && st.typeId !== want)) continue;
+      const n = Math.min(max, st.amount);
+      const part = st.clone(); part.amount = n;
+      const left = to.addItem(part);
+      const put = n - (left?.amount ?? 0);
+      if (put <= 0) break;
+      if (put === st.amount) from.setItem(i, undefined); else { st.amount -= put; from.setItem(i, st); }
+      moved += put; max -= put;
+    }
+    return [moved > 0, moved ? `${c.args.action === "take" ? "Took" : "Put"} ${moved} item(s)` : "Nothing moved (empty, full, or no such item)", { inventory: inventorySummary(e) }];
+  },
+  till(c) {
+    const e = botEntity(c.bot);
+    const { x, y, z } = c.args;
+    if (dist(e.location, { x: x + 0.5, y: y + 0.5, z: z + 0.5 }) > REACH) return [false, "Too far away. Use go_to first."];
+    if (!countMatching(e, (id) => id.endsWith("_hoe")) && !(getEquip(e).weapon ?? "").endsWith("_hoe")) return [false, "I need a hoe (craft wooden_hoe)"];
+    const bl = e.dimension.getBlock({ x, y, z }), up = e.dimension.getBlock({ x, y: y + 1, z });
+    if (!["minecraft:dirt", "minecraft:grass_block", "minecraft:dirt_path", "minecraft:coarse_dirt"].includes(bl?.typeId)) return [false, `Can't till ${bl?.typeId}`];
+    if (up && up.typeId !== "minecraft:air") cmd(e.dimension, `setblock ${x} ${y + 1} ${z} air destroy`);
+    bl.setType("minecraft:farmland");
+    return [true, "Tilled the ground (needs water within 4 blocks to stay wet)"];
+  },
+  plant(c) {
+    const e = botEntity(c.bot);
+    const { x, y, z } = c.args;
+    if (dist(e.location, { x: x + 0.5, y: y + 0.5, z: z + 0.5 }) > REACH) return [false, "Too far away. Use go_to first."];
+    const seed = String(c.args.seed ?? "wheat_seeds").replace(/^minecraft:/, "");
+    const crop = CROPS[seed];
+    if (!crop) return [false, `Can't plant ${seed}. Seeds: ${Object.keys(CROPS).join(", ")}`];
+    const soil = e.dimension.getBlock({ x, y, z }), spot = e.dimension.getBlock({ x, y: y + 1, z });
+    if (soil?.typeId !== "minecraft:farmland") return [false, "That block isn't farmland. Use till first."];
+    if (spot?.typeId !== "minecraft:air") return [false, "Something is already growing there"];
+    if (!takeItem(e, "minecraft:" + seed, 1)) return [false, `I have no ${seed}`];
+    spot.setType("minecraft:" + crop);
+    return [true, `Planted ${seed}`];
+  },
+  harvest(c) {
+    const e = botEntity(c.bot);
+    const r = Math.max(1, Math.min(6, c.args.radius ?? 5));
+    const o = { x: Math.floor(e.location.x), y: Math.floor(e.location.y), z: Math.floor(e.location.z) };
+    const ripe = [];
+    for (let dx = -r; dx <= r; dx++) for (let dy = -2; dy <= 2; dy++) for (let dz = -r; dz <= r; dz++) {
+      const pos = { x: o.x + dx, y: o.y + dy, z: o.z + dz };
+      const bl = safe(() => e.dimension.getBlock(pos));
+      const crop = bl?.typeId.replace("minecraft:", "");
+      if (!crop || !(crop in CROP_SEED)) continue;
+      const g = blockState(bl, "growth");
+      if (g !== undefined && g >= 7) ripe.push({ pos, crop });
+    }
+    if (!ripe.length) return [false, "No ripe crops nearby"];
+    for (const { pos } of ripe) cmd(e.dimension, `setblock ${pos.x} ${pos.y} ${pos.z} air destroy`);
+    system.runTimeout(() => {
+      collectItems(c.bot);
+      const me = botEntity(c.bot); if (!me) return;
+      for (const { pos, crop } of ripe) {
+        const spot = safe(() => me.dimension.getBlock(pos));
+        if (spot?.typeId === "minecraft:air" && takeItem(me, "minecraft:" + CROP_SEED[crop], 1)) safe(() => spot.setType("minecraft:" + crop));
+      }
+    }, 8);
+    return [true, `Harvested ${ripe.length} crop(s) and replanting`];
+  },
   scan(c) {
     const e = botEntity(c.bot);
     const r = Math.max(1, Math.min(6, c.args.radius ?? 4));
@@ -350,6 +458,137 @@ function craftOnce(e, name) {
   return [true, out, r.makes ?? 1];
 }
 
+
+// ---------- survival: equipment, eating, potions, chests, farming ----------
+const WEAPON_DMG = { wooden: 6, golden: 6, stone: 7, copper: 7, iron: 8, diamond: 9, netherite: 10 };
+const ARMOR_PTS = {
+  leather: [1, 3, 2, 1], golden: [2, 5, 3, 1], chainmail: [2, 5, 4, 1], copper: [2, 4, 3, 1],
+  iron: [2, 6, 5, 2], diamond: [3, 8, 6, 3], netherite: [3, 8, 6, 3], turtle: [2, 0, 0, 0],
+};
+const ARMOR_SLOTS = { helmet: "head", chestplate: "chest", leggings: "legs", boots: "feet" };
+const SLOT_INDEX = { head: 0, chest: 1, legs: 2, feet: 3 };
+function getEquip(e) { try { return JSON.parse(e.getDynamicProperty("aic_equip") ?? "{}"); } catch { return {}; } }
+function setEquip(e, q) { safe(() => e.setDynamicProperty("aic_equip", JSON.stringify(q))); }
+function slotFor(id) {
+  const n = id.replace(/^minecraft:/, "");
+  if (/_(sword|axe)$/.test(n) || n === "trident" || n === "mace") return "weapon";
+  for (const [suf, slot] of Object.entries(ARMOR_SLOTS)) if (n.endsWith("_" + suf) || n === "turtle_helmet" && slot === "head") return slot;
+  return null;
+}
+function weaponDamage(id) {
+  if (!id) return 5;
+  const n = id.replace(/^minecraft:/, "");
+  if (n === "trident") return 9; if (n === "mace") return 8;
+  const m = n.match(/^([a-z]+)_(sword|axe)$/);
+  return m ? (WEAPON_DMG[m[1]] ?? 6) + (m[2] === "axe" ? 1 : 0) : 5;
+}
+function armorPoints(q) {
+  let pts = 0;
+  for (const slot of ["head", "chest", "legs", "feet"]) {
+    const id = q[slot]; if (!id) continue;
+    const n = id.replace(/^minecraft:/, "");
+    const mat = n === "turtle_helmet" ? "turtle" : n.split("_")[0];
+    pts += (ARMOR_PTS[mat] ?? [1, 2, 2, 1])[SLOT_INDEX[slot]];
+  }
+  return pts;
+}
+function attackDamage(e) {
+  let d = weaponDamage(getEquip(e).weapon);
+  const str = safe(() => e.getEffect("strength"));
+  if (str) d += 3 * ((str.amplifier ?? 0) + 1);
+  return d;
+}
+function equipItem(e, id) {
+  const slot = slotFor(id);
+  if (!slot) return [false, `${id} isn't a weapon or armor`];
+  if (!takeItem(e, id, 1)) return [false, `I don't have ${id}`];
+  const q = getEquip(e);
+  if (q[slot]) giveItem(e, q[slot], 1);
+  q[slot] = id; setEquip(e, q);
+  return [true, `Equipped ${id} (${slot})`];
+}
+function betterThan(id, cur, slot) {
+  if (!cur) return true;
+  if (slot === "weapon") return weaponDamage(id) > weaponDamage(cur);
+  return armorPoints({ [slot]: id }) > armorPoints({ [slot]: cur });
+}
+function equipBest(e) {
+  const done = [];
+  for (const [id] of Object.entries(inventorySummary(e))) {
+    const slot = slotFor(id);
+    if (slot && betterThan(id, getEquip(e)[slot], slot)) { const r = equipItem(e, id); if (r[0]) done.push(id); }
+  }
+  return done;
+}
+
+const FOOD = {
+  cooked_beef: 8, cooked_porkchop: 8, pumpkin_pie: 8, rabbit_stew: 10, cooked_mutton: 6, cooked_chicken: 6, cooked_salmon: 6,
+  golden_carrot: 6, mushroom_stew: 6, beetroot_soup: 6, bread: 5, baked_potato: 5, cooked_cod: 5, cooked_rabbit: 5,
+  apple: 4, golden_apple: 4, enchanted_golden_apple: 4, rotten_flesh: 4, carrot: 3, beef: 3, porkchop: 3, rabbit: 3,
+  chicken: 2, mutton: 2, cod: 2, salmon: 2, cookie: 2, melon_slice: 2, sweet_berries: 2, glow_berries: 2,
+  potato: 1, beetroot: 1, dried_kelp: 1,
+};
+const BOWL_FOOD = ["mushroom_stew", "rabbit_stew", "beetroot_soup"];
+function heal(e, amount) {
+  const h = e.getComponent("minecraft:health");
+  safe(() => h.setCurrentValue(Math.min(h.effectiveMax ?? 40, h.currentValue + amount)));
+}
+function eatFood(e, only) {
+  const inv = inventorySummary(e);
+  let pick = only ? only.replace(/^minecraft:/, "") : null;
+  if (pick && !(("minecraft:" + pick) in inv)) return [false, `I don't have ${pick}`];
+  if (pick && !(pick in FOOD)) return [false, `${pick} isn't food I can eat`];
+  if (!pick) { // best food, keep rotten flesh for emergencies
+    const foods = Object.keys(FOOD).filter((f) => ("minecraft:" + f) in inv && f !== "rotten_flesh" && !f.includes("golden_apple"));
+    foods.sort((a, b) => FOOD[b] - FOOD[a]);
+    pick = foods[0] ?? (("minecraft:rotten_flesh" in inv) ? "rotten_flesh" : null);
+  }
+  if (!pick) return [false, "I have nothing to eat"];
+  takeItem(e, "minecraft:" + pick, 1);
+  heal(e, FOOD[pick] * 2);
+  if (BOWL_FOOD.includes(pick)) giveItem(e, "minecraft:bowl", 1);
+  if (pick === "golden_apple") { safe(() => e.addEffect("regeneration", 100, { amplifier: 1 })); safe(() => e.addEffect("absorption", 2400, { amplifier: 0 })); }
+  if (pick === "enchanted_golden_apple") { safe(() => e.addEffect("regeneration", 400, { amplifier: 1 })); safe(() => e.addEffect("absorption", 2400, { amplifier: 3 })); safe(() => e.addEffect("resistance", 6000, { amplifier: 0 })); safe(() => e.addEffect("fire_resistance", 6000, { amplifier: 0 })); }
+  return [true, `Ate ${pick}`];
+}
+function potionKind(stack) {
+  const comp = safe(() => stack.getComponent("minecraft:potion"));
+  const bits = [safe(() => comp?.potionEffectType?.id), safe(() => comp?.potionDeliveryType?.id), safe(() => stack.localizationKey)].filter(Boolean).join(" ").toLowerCase();
+  return bits;
+}
+function drinkPotion(e, wantKind) {
+  const inv = container(e);
+  for (let i = 0; i < inv.size; i++) {
+    const st = inv.getItem(i);
+    if (!st || !/potion$/.test(st.typeId)) continue;
+    const kind = potionKind(st);
+    if (wantKind && !kind.includes(wantKind)) continue;
+    if (st.amount > 1) { st.amount -= 1; inv.setItem(i, st); } else inv.setItem(i, undefined);
+    if (st.typeId === "minecraft:potion") giveItem(e, "minecraft:glass_bottle", 1);
+    const strong = /strong|ii\b|_2/.test(kind), long = /long/.test(kind);
+    const t = (sec) => sec * 20 * (long ? 8 / 3 : 1);
+    let what = kind || "unknown potion";
+    if (/heal/.test(kind)) heal(e, strong ? 16 : 8);
+    else if (/regen/.test(kind)) safe(() => e.addEffect("regeneration", t(45), { amplifier: strong ? 1 : 0 }));
+    else if (/strength/.test(kind)) safe(() => e.addEffect("strength", t(180), { amplifier: strong ? 1 : 0 }));
+    else if (/fire/.test(kind)) safe(() => e.addEffect("fire_resistance", t(180)));
+    else if (/swift|speed/.test(kind)) safe(() => e.addEffect("speed", t(180), { amplifier: strong ? 1 : 0 }));
+    else if (/resist|turtle/.test(kind)) safe(() => e.addEffect("resistance", t(20), { amplifier: 2 }));
+    else if (/water|awkward|mundane|thick/.test(kind)) what += " (does nothing)";
+    else { heal(e, 8); what += " (unknown, treated as healing)"; }
+    return [true, `Drank ${what}`];
+  }
+  return [false, wantKind ? `No ${wantKind} potion` : "I have no potions"];
+}
+function hasHealingPotion(e) {
+  const inv = container(e);
+  for (let i = 0; i < inv.size; i++) { const st = inv.getItem(i); if (st && /potion$/.test(st.typeId) && /heal|regen/.test(potionKind(st))) return true; }
+  return false;
+}
+const CROPS = { wheat_seeds: "wheat", carrot: "carrots", potato: "potatoes", beetroot_seeds: "beetroot", pumpkin_seeds: "pumpkin_stem", melon_seeds: "melon_stem", torchflower_seeds: "torchflower_crop" };
+const CROP_SEED = { wheat: "wheat_seeds", carrots: "carrot", potatoes: "potato", beetroot: "beetroot_seeds" };
+function blockState(bl, key) { return safe(() => bl.permutation.getState(key)); }
+
 // ---------- inventory helpers ----------
 function container(e) { return e.getComponent("minecraft:inventory")?.container; }
 function giveItem(e, id, n) { return container(e)?.addItem(new ItemStack(id, n)); }
@@ -421,7 +660,7 @@ function tickBots() {
         continue;
       }
       if (dist(e.location, t.location) > 2.5) setWaypoint(name, t.location);
-      else { clearWaypoint(name); safe(() => t.applyDamage(5, { cause: "entityAttack", damagingEntity: e })); }
+      else { clearWaypoint(name); safe(() => t.applyDamage(attackDamage(e), { cause: "entityAttack", damagingEntity: e })); }
     }
   }
 }
@@ -455,8 +694,14 @@ function instincts() {
       event("low_health", name, `${name} is badly hurt (${Math.round(hp)}/40) and retreating`);
     }
     if (b.retreating && hp >= SAFE_HP) b.retreating = false;
-    // slow regeneration out of combat
-    if (b.mode !== "attack" && hp < 40 && (system.currentTick % 100) < 10) safe(() => e.getComponent("minecraft:health").setCurrentValue(Math.min(40, hp + 2)));
+    // emergency: drink a healing potion when badly hurt
+    if (hp < LOW_HP + 4 && (system.currentTick % 40) < 10 && hasHealingPotion(e)) { const r = drinkPotion(e, "heal") ; if (!r[0]) drinkPotion(e, "regen"); }
+    // eat when hurt and not in the middle of a fight (or when retreating)
+    else if (hp <= 30 && (b.mode !== "attack" || b.retreating) && (system.currentTick % 60) < 10) eatFood(e);
+    // put on better gear picked up along the way
+    if ((system.currentTick % 200) < 10) equipBest(e);
+    // very slow natural regeneration out of combat (food is much faster)
+    if (b.mode !== "attack" && hp < 40 && (system.currentTick % 300) < 10) heal(e, 1);
     // guard: hit monsters close to me or to the player I follow
     if (!b.retreating && (b.mode === "idle" || b.mode === "follow")) {
       const p = b.mode === "follow" ? playerByName(b.followName) : undefined;
@@ -470,6 +715,9 @@ safe(() => world.afterEvents.entityHurt.subscribe((ev) => {
   const e = ev.hurtEntity;
   if (e?.typeId !== "aic:companion") return;
   const name = e.nameTag, b = bots.get(name), src = ev.damageSource?.damagingEntity;
+  // armor: give back part of the damage (4% per armor point, like vanilla, max 80%)
+  const cut = Math.min(0.8, armorPoints(getEquip(e)) * 0.04);
+  if (cut > 0 && ev.damage > 0) heal(e, ev.damage * cut);
   if (!b || !src || src.typeId === "minecraft:player" || src.typeId === "aic:companion" || b.retreating) return;
   startAutoAttack(name, b, src, "it attacked me");
 }));
@@ -522,6 +770,7 @@ function snapshot() {
       location: round(e.location),
       health: safe(() => Math.round(e.getComponent("minecraft:health").currentValue)),
       inventory: inventorySummary(e),
+      equipment: getEquip(e), armor_points: armorPoints(getEquip(e)), attack_damage: attackDamage(e),
       nearby,
     });
   }

@@ -15,7 +15,7 @@ const bridge = spawn("node", [path.join(here, "../bridge/bridge.js")], { env: { 
 await new Promise((r) => bridge.stdout.once("data", r));
 
 copyFileSync(path.join(here, "../bp/scripts/main.js"), path.join(here, "addon-main.js"));
-const { fake, log } = await import("@minecraft/server");
+const { fake, log, ItemStack } = await import("@minecraft/server");
 await import("./addon-main.js");
 
 let rpcId = 0, pass = 0, fail = 0;
@@ -41,7 +41,7 @@ const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabiliti
 check("MCP initialize", init.serverInfo?.name === "minecraft-ai-companions");
 await fetch(MCP, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) }).then((r) => check("notification returns 202", r.status === 202));
 const list = await rpc("tools/list", {});
-check("tools/list", list.tools.length === 16, list.tools.map((t) => t.name).join(", "));
+check("tools/list", list.tools.length === 24, list.tools.map((t) => t.name).join(", "));
 
 await sleep(600);
 const s0 = await state();
@@ -107,6 +107,23 @@ check("unknown bot gets a clear error", r.data.ok === false, r.data.msg);
 r = await tool("stop", { bot: "Claude" });
 check("stop", r.data.ok === true, r.data.msg);
 
+// survival: gear, food, farming
+const claudeEnt = [...fake.overworld.entities.values()].find((x) => x.nameTag === "Claude");
+for (const id of ["minecraft:iron_sword", "minecraft:iron_chestplate", "minecraft:cooked_beef", "minecraft:wooden_hoe", "minecraft:wheat_seeds"]) claudeEnt.inv.addItem(new ItemStack(id, 1));
+r = await tool("equip", { bot: "Claude" });
+check("equip best gear", r.data.ok === true && r.data.data.attack_damage === 8 && r.data.data.armor_points === 6, r.data.msg);
+claudeEnt.hp = 20;
+r = await tool("eat", { bot: "Claude" });
+check("eat cooked beef heals", r.data.ok === true && claudeEnt.hp === 36, `${r.data.msg} hp=${claudeEnt.hp}`);
+r = await tool("eat", { bot: "Claude" });
+check("nothing left to eat", r.data.ok === false, r.data.msg);
+const cl = claudeEnt.location, fx = Math.floor(cl.x) + 1, fz = Math.floor(cl.z);
+r = await tool("till", { bot: "Claude", x: fx, y: 63, z: fz });
+check("till grass into farmland", r.data.ok === true && fake.overworld.blockAt({ x: fx, y: 63, z: fz }) === "minecraft:farmland", r.data.msg);
+r = await tool("plant", { bot: "Claude", x: fx, y: 63, z: fz });
+check("plant wheat seeds", r.data.ok === true && fake.overworld.blockAt({ x: fx, y: 64, z: fz }) === "minecraft:wheat", r.data.msg);
+r = await tool("harvest", { bot: "Claude" });
+check("unripe wheat is left alone", r.data.ok === false, r.data.msg);
 const final = await state();
 check("waypoints cleaned up", fake.overworld.getEntities({ type: "aic:waypoint" }).length === 0);
 console.log("\nFinal state seen by the AI:\n" + JSON.stringify(final.companions.map(({ nearby, ...x }) => x), null, 1));
