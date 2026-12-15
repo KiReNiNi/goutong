@@ -762,8 +762,8 @@ function snapshot() {
     if (!e) { companions.push({ name, present: false }); continue; }
     const nearby = e.dimension
       .getEntities({ location: e.location, maxDistance: 16, excludeFamilies: ["aic_waypoint"] })
-      .filter((x) => x.id !== e.id)
-      .slice(0, 20)
+      .filter((x) => x.id !== e.id && x.typeId !== "minecraft:item")
+      .slice(0, 10)
       .map((x) => ({ type: x.typeId, name: x.nameTag || undefined, location: round(x.location) }));
     companions.push({
       name, present: true, mode: b.mode,
