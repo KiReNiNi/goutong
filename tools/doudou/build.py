@@ -31,28 +31,13 @@ w('animations/companion.animation.json', {
         }},
         # 豆豆大王: little steps under the robe, a small bounce
         'animation.aic.doudou.walk': {'loop': True, 'bones': {
-            'rightLeg': {'rotation': ['variable.tcos0 * 0.4', 0, 0]},
-            'leftLeg': {'rotation': ['-variable.tcos0 * 0.4', 0, 0]},
-            'waist': {'position': [0, 'math.abs(variable.tcos0) / 57.3 * 0.5', 0]},
-        }},
-        # cape lifts a little with speed and flutters
-        'animation.aic.doudou.cape': {'loop': True, 'bones': {
-            'cape': {'rotation': [f'{speed} * 14 + math.sin(query.life_time * 110) * 1.5 + math.sin(query.life_time * 760) * 3 * {speed}', 0, 0]},
-        }},
-        # skirt flares out while moving and sways with the steps
-        'animation.aic.doudou.skirt': {'loop': True, 'bones': {
-            'skirt': {'rotation': [0, 'variable.tcos0 * 0.08', 0],
-                      'scale': [f'1 + {speed} * 0.08', 1, f'1 + {speed} * 0.12']},
+            'rightLeg': {'rotation': ['variable.tcos0 * 0.3', 0, 0]},
+            'leftLeg': {'rotation': ['-variable.tcos0 * 0.3', 0, 0]},
+            'waist': {'position': [0, 'math.abs(variable.tcos0) / 57.3 * 0.3', 0]},
         }},
         # the sprout on the head bobs, hair breathes a little
         'animation.aic.doudou.idle': {'loop': True, 'bones': {
             'sprout': {'rotation': [0, 0, 'math.sin(query.life_time * 100) * 6']},
-        }},
-        # hair streams back and fans out when running, bouncing with the steps
-        'animation.aic.doudou.hair': {'loop': True, 'bones': {
-            'hairBack': {'rotation': [f'{speed} * 18 + math.abs(variable.tcos0) * 0.08 + math.sin(query.life_time * 120) * 1.2', 0, 0]},
-            'hairRight': {'rotation': [0, 0, f'{speed} * 6 + math.sin(query.life_time * 620) * 2 * {speed} + math.sin(query.life_time * 95) * 0.8']},
-            'hairLeft': {'rotation': [0, 0, f'-({speed} * 6 + math.sin(query.life_time * 620 + 90) * 2 * {speed} + math.sin(query.life_time * 95 + 40) * 0.8)']},
         }},
     },
 })
@@ -84,14 +69,11 @@ w('entity/companion.entity.json', {
             'walk': 'animation.aic.walk',
             'look_at_target': 'animation.humanoid.look_at_target.default',
             'doudou_walk': 'animation.aic.doudou.walk',
-            'cape': 'animation.aic.doudou.cape',
-            'skirt': 'animation.aic.doudou.skirt',
             'idle': 'animation.aic.doudou.idle',
-            'hair': 'animation.aic.doudou.hair',
         },
         'scripts': {
             'pre_animation': ['variable.tcos0 = math.cos(query.modified_distance_moved * 38.17) * math.clamp(query.modified_move_speed, 0, 1) * 57.3;'],
-            'animate': [{'walk': f"!({dd})"}, 'look_at_target', {'doudou_walk': dd}, {'cape': dd}, {'skirt': dd}, {'idle': dd}, {'hair': dd}],
+            'animate': [{'walk': f"!({dd})"}, 'look_at_target', {'doudou_walk': dd}, {'idle': dd}],
         },
         'render_controllers': ['controller.render.aic_companion'],
         'spawn_egg': {'base_color': '#f7b5d1', 'overlay_color': '#ffffff'},

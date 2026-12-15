@@ -58,6 +58,25 @@ M, F, CX = {}, {}, {}
 for k in PANELS:
     M[k], F[k], CX[k] = panel(k)
 
+# Even out the side outline from row to row (below the sprout): fewer little ledges that show up as
+# light stripes when the model is seen from an angle.
+def _smooth_side(m, r0, r1, win=45, q=1.0, view='side'):
+    rows = range(r0, r1)
+    fr = np.array([np.nonzero(m[r])[0].min() if m[r].any() else -1 for r in rows], float)
+    bk = np.array([np.nonzero(m[r])[0].max() if m[r].any() else -1 for r in rows], float)
+    ok = fr >= 0
+    fr2 = nd.median_filter(fr, win); bk2 = nd.median_filter(bk, win)
+    # snap to whole model pixels around the body centre: big flat faces instead of thin steps
+    step = q / S; c0 = CX[view]
+    fr2 = c0 + np.floor((fr2 - c0) / step) * step
+    bk2 = c0 + np.ceil((bk2 - c0) / step) * step
+    for n, r in enumerate(rows):
+        if ok[n]:
+            m[r] = False; m[r, int(fr2[n]):int(bk2[n]) + 1] = True
+_smooth_side(M['side'], ROW_SPROUT + 6, FLOOR - 140)
+_smooth_side(M['front'], ROW_SPROUT + 6, ROW_NECK, win=31, view='front')  # hair outline: whole-pixel steps
+_smooth_side(M['front'], ROW_NECK, FLOOR - 140, win=21, q=1 / 3, view='front')  # robe outline: steadier
+
 HAIR_KX = float(os.environ.get('HAIR_KX', 1))  # <1 squeezes the hair sideways (face stays the same)
 HAIR_KZ = float(os.environ.get('HAIR_KZ', 1))  # <1 squeezes the hair front-to-back (behind the face)
 FACE_HALF = 3.6
@@ -112,8 +131,7 @@ def side_sample(z, y, x=None):
     r = int(round(row_of(y)))
     if x is not None and ROW_SPROUT < r < ROW_NECK + 15 and not _hairish(c):
         # front edge of the side wall: keep the face profile (cheek), but no second eye
-        if (col_of('side', z, y) - _front_col[r]) * S < 1.6:
-            return c if _skinish(c) else SKIN
+        pass  # the side of the head is all hair (the face profile looked like a stuck-on patch)
     if x is not None and row_of(y) < ROW_NECK + 15 and not _hairish(c):
         if abs(x) > 3.6 or _hairish(sample('front', x, y)):
             r = int(np.clip(round(row_of(y)), 0, _hh.shape[0] - 1)); cc = int(np.clip(round(col_of('side', z, y)), 0, _hh.shape[1] - 1))
@@ -163,21 +181,18 @@ for j in range(NY):
     for i, x in enumerate(xs):
         for k, z in enumerate(zs):
             if not occ[j, i, k]: continue
-            if czz is not None and z > czz:
-                if x < 0:
-                    occ[j, i, k] = False; continue
-                bone[j, i, k] = 'cape'; continue
+            if czz is not None and z > czz and x < 0:  # the cape only hangs on the left
+                occ[j, i, k] = False; continue
             if r < ROW_SPROUT: b = 'sprout'
-            elif r < ROW_NECK:
-                b = 'head'
-                if r > ROW_HAIR0:  # loose hair below the circlet can swing
-                    if z > HAIR_BACK_Z: b = 'hairBack'
-                    elif x < -HAIR_SIDE_X: b = 'hairRight'
-                    elif x > HAIR_SIDE_X: b = 'hairLeft'
+            elif r < ROW_NECK: b = 'head'
             elif r < ROW_WAIST: b = 'body'
             elif r < ROW_HEM: b = 'skirt'
             else: b = 'rightLeg' if x < 0 else 'leftLeg'
             bone[j, i, k] = b
+
+# Moving parts are thin outer layers ("shells") over a body that stays whole, so nothing opens up
+# into empty slices when they swing: under the cape and the hair there is more cape / hair.
+# The cape and hair stay in one piece with the body: separate swinging layers of them came apart.
 
 # keep only the biggest connected piece of each bone (drops stray specks)
 for b in set(bone[occ]):
@@ -220,11 +235,10 @@ PINK, PINK_D, PINK_L, GOLD = (np.array(c, np.float32) for c in ([247, 169, 196],
 
 SHOW_SECRET = True
 
-def secret(x, y):
-    """本王的小秘密 (cape lining)."""
+def secret(u, v, cu=2.0, cv=-3.7):
+    """本王的小秘密"""
     if not SHOW_SECRET: return None
-    cx, cy = 3.2, 9.0
-    dx, dy = (x - cx) / 0.34, (y - cy) / 0.34
+    dx, dy = (u - cu) / 0.3, (v - cv) / 0.3
     d = math.hypot(dx, dy)
     if d < 0.8: return GOLD
     for a in range(5):
@@ -287,23 +301,25 @@ def build():
         faces_out.append(dict(bone=b, origin=[x0, y0, z0], size=[x1 - x0, y1 - y0, z1 - z0], faces=fd))
     return faces_out
 
+SHELLS = {'cape', 'hairBack', 'hairLeft', 'hairRight'}
+
 def colour(face, b, x, y, z, inner, nbone):
     if inner:  # touches another part: only seen when parts move
-        if b == 'cape' and face == 'north':
-            s = secret(x, y)
-            return s if s is not None else LINING * (0.97 if int(y * 3) % 4 else 0.9)
-        if face == 'south' and nbone == 'cape':
-            return LINING * 0.92
+        if b in SHELLS or nbone in SHELLS:  # under a lifted layer: the same cloth / hair, in shadow
+            return colour(face, b, x, y, z, False, '') * 0.8
         base = sample('front', x, y) if face in ('north', 'up', 'down') else side_sample(z, y, x)
         return base * 0.72
+    if face == 'down' and b == 'skirt':
+        sc = secret(x, z)
+        if sc is not None: return sc
     if face == 'north': return sample('front', x, y)
     if face == 'south': return sample('back', x, y)
     if face in ('east', 'west'): return side_sample(z, y, x)
     if face == 'up':
         r = int(round(row_of(y - VOX / 2)))
         if (col_of('side', z, y - VOX / 2) - _front_col.get(r, 0)) * S < 1.0:  # ledge on the front: continue the front picture
-            return sample('front', x, y - VOX / 2) * 0.9
-        return side_sample(z, y - VOX / 2, x) * 0.88
+            return sample('front', x, y - VOX / 2) * 0.8
+        return side_sample(z, y - VOX / 2, x) * 0.76
     return (sample('front', x, y) * 0.5 + side_sample(z, y, x) * 0.5) * 0.6
 
 PIVOTS = {

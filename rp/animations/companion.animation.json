@@ -39,14 +39,14 @@
    "bones": {
     "rightLeg": {
      "rotation": [
-      "variable.tcos0 * 0.4",
+      "variable.tcos0 * 0.3",
       0,
       0
      ]
     },
     "leftLeg": {
      "rotation": [
-      "-variable.tcos0 * 0.4",
+      "-variable.tcos0 * 0.3",
       0,
       0
      ]
@@ -54,37 +54,8 @@
     "waist": {
      "position": [
       0,
-      "math.abs(variable.tcos0) / 57.3 * 0.5",
+      "math.abs(variable.tcos0) / 57.3 * 0.3",
       0
-     ]
-    }
-   }
-  },
-  "animation.aic.doudou.cape": {
-   "loop": true,
-   "bones": {
-    "cape": {
-     "rotation": [
-      "math.clamp(query.modified_move_speed, 0, 1) * 14 + math.sin(query.life_time * 110) * 1.5 + math.sin(query.life_time * 760) * 3 * math.clamp(query.modified_move_speed, 0, 1)",
-      0,
-      0
-     ]
-    }
-   }
-  },
-  "animation.aic.doudou.skirt": {
-   "loop": true,
-   "bones": {
-    "skirt": {
-     "rotation": [
-      0,
-      "variable.tcos0 * 0.08",
-      0
-     ],
-     "scale": [
-      "1 + math.clamp(query.modified_move_speed, 0, 1) * 0.08",
-      1,
-      "1 + math.clamp(query.modified_move_speed, 0, 1) * 0.12"
      ]
     }
    }
@@ -97,32 +68,6 @@
       0,
       0,
       "math.sin(query.life_time * 100) * 6"
-     ]
-    }
-   }
-  },
-  "animation.aic.doudou.hair": {
-   "loop": true,
-   "bones": {
-    "hairBack": {
-     "rotation": [
-      "math.clamp(query.modified_move_speed, 0, 1) * 18 + math.abs(variable.tcos0) * 0.08 + math.sin(query.life_time * 120) * 1.2",
-      0,
-      0
-     ]
-    },
-    "hairRight": {
-     "rotation": [
-      0,
-      0,
-      "math.clamp(query.modified_move_speed, 0, 1) * 6 + math.sin(query.life_time * 620) * 2 * math.clamp(query.modified_move_speed, 0, 1) + math.sin(query.life_time * 95) * 0.8"
-     ]
-    },
-    "hairLeft": {
-     "rotation": [
-      0,
-      0,
-      "-(math.clamp(query.modified_move_speed, 0, 1) * 6 + math.sin(query.life_time * 620 + 90) * 2 * math.clamp(query.modified_move_speed, 0, 1) + math.sin(query.life_time * 95 + 40) * 0.8)"
      ]
     }
    }

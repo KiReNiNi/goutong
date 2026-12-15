@@ -18,10 +18,7 @@
     "walk": "animation.aic.walk",
     "look_at_target": "animation.humanoid.look_at_target.default",
     "doudou_walk": "animation.aic.doudou.walk",
-    "cape": "animation.aic.doudou.cape",
-    "skirt": "animation.aic.doudou.skirt",
-    "idle": "animation.aic.doudou.idle",
-    "hair": "animation.aic.doudou.hair"
+    "idle": "animation.aic.doudou.idle"
    },
    "scripts": {
     "pre_animation": [
@@ -36,16 +33,7 @@
       "doudou_walk": "query.property('aic:skin') == 1"
      },
      {
-      "cape": "query.property('aic:skin') == 1"
-     },
-     {
-      "skirt": "query.property('aic:skin') == 1"
-     },
-     {
       "idle": "query.property('aic:skin') == 1"
-     },
-     {
-      "hair": "query.property('aic:skin') == 1"
      }
     ]
    },
