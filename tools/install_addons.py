@@ -136,7 +136,7 @@ def main():
             report.append(f" [{i}] FAILED {url}: {e}")
     os.makedirs(WORLD, exist_ok=True)
     json.dump(all_bp + [AIC_BP], open(os.path.join(WORLD, "world_behavior_packs.json"), "w"), indent=1)
-    json.dump(all_rp + [AIC_RP], open(os.path.join(WORLD, "world_resource_packs.json"), "w"), indent=1)
+    json.dump([AIC_RP] + all_rp, open(os.path.join(WORLD, "world_resource_packs.json"), "w"), indent=1)  # ours on top: our player model wins over add-ons
     print("\n".join(report))
 
 
