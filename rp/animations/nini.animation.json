@@ -1,0 +1,24 @@
+{
+ "format_version": "1.8.0",
+ "animations": {
+  "animation.aic.nini.coat": {
+   "loop": true,
+   "bones": {
+    "tail": {
+     "rotation": [
+      "v.nini_lift * 0.45",
+      0,
+      0
+     ]
+    },
+    "tailLow": {
+     "rotation": [
+      "v.nini_lift * 0.55 + math.sin(query.life_time * 900) * 4 * v.nini_flutter",
+      0,
+      0
+     ]
+    }
+   }
+  }
+ }
+}
