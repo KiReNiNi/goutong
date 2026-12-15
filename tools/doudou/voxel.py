@@ -60,12 +60,13 @@ for k in PANELS:
 
 # Even out the side outline from row to row (below the sprout): fewer little ledges that show up as
 # light stripes when the model is seen from an angle.
-def _smooth_side(m, r0, r1, win=45, q=1.0, view='side'):
+def _smooth_side(m, r0, r1, win=45, q=1.0, view='side', flat_front=False):
     rows = range(r0, r1)
     fr = np.array([np.nonzero(m[r])[0].min() if m[r].any() else -1 for r in rows], float)
     bk = np.array([np.nonzero(m[r])[0].max() if m[r].any() else -1 for r in rows], float)
     ok = fr >= 0
     fr2 = nd.median_filter(fr, win); bk2 = nd.median_filter(bk, win)
+    if flat_front: fr2[ok] = np.percentile(fr2[ok], 10)  # one flat face, no ledges across it
     # snap to whole model pixels around the body centre: big flat faces instead of thin steps
     step = q / S; c0 = CX[view]
     fr2 = c0 + np.floor((fr2 - c0) / step) * step
@@ -73,7 +74,8 @@ def _smooth_side(m, r0, r1, win=45, q=1.0, view='side'):
     for n, r in enumerate(rows):
         if ok[n]:
             m[r] = False; m[r, int(fr2[n]):int(bk2[n]) + 1] = True
-_smooth_side(M['side'], ROW_SPROUT + 6, FLOOR - 140)
+_smooth_side(M['side'], ROW_SPROUT + 6, ROW_NECK, flat_front=True)
+_smooth_side(M['side'], ROW_NECK, FLOOR - 140)
 _smooth_side(M['front'], ROW_SPROUT + 6, ROW_NECK, win=31, view='front')  # hair outline: whole-pixel steps
 _smooth_side(M['front'], ROW_NECK, FLOOR - 140, win=21, q=1 / 3, view='front')  # robe outline: steadier
 
@@ -318,7 +320,7 @@ def colour(face, b, x, y, z, inner, nbone):
     if face == 'up':
         r = int(round(row_of(y - VOX / 2)))
         if (col_of('side', z, y - VOX / 2) - _front_col.get(r, 0)) * S < 1.0:  # ledge on the front: continue the front picture
-            return sample('front', x, y - VOX / 2) * 0.8
+            return sample('front', x, y - VOX / 2) * 0.97
         return side_sample(z, y - VOX / 2, x) * 0.76
     return (sample('front', x, y) * 0.5 + side_sample(z, y, x) * 0.5) * 0.6
 
