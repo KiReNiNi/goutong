@@ -48,7 +48,8 @@
       "minecraft:type_family": {
         "family": [
           "aic_companion",
-          "mob"
+          "mob",
+          "player"
         ]
       },
       "minecraft:collision_box": {
