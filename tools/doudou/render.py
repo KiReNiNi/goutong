@@ -1,8 +1,8 @@
-"""Tiny z-buffer renderer for the box-UV model, to make preview pictures without the game."""
+"""Tiny z-buffer renderer for the model, to make preview pictures without the game."""
 import math
 import numpy as np
 from PIL import Image
-from model import BONES, build
+BONES = []
 
 def rot(rx, ry, rz):
     # Bedrock: +x pitches the -z (front) side downward
@@ -39,53 +39,52 @@ def corners(o, s, inf):
         'bottom': ((x0, y0, z0), (x1, y0, z0), (x0, y0, z1)),
     }
 
-def render(pose=None, yaw=0, pitch=8, scale=14, size=(560, 700), secret=False, bg=(250, 236, 232)):
-    tex, cubes = build(secret=secret)
-    tex = tex.astype(np.float32)
+FACE_OF = {'north': 'front', 'south': 'back', 'east': 'right', 'west': 'left', 'up': 'top', 'down': 'bottom'}
+
+def render_model(cubes, tex, bones, pose=None, yaw=0, pitch=-8, scale=14, size=(560, 700), bg=(250, 236, 232), cy_frac=0.93):
+    """Same renderer for per-face-UV cubes: cube dict has origin, size, bone, uv{face:(u,v,w,h)}."""
+    global BONES
+    BONES = bones
     mats = bone_mats(pose or {})
-    W, H = size
-    ss = 2
-    W2, H2 = W * ss, H * ss
+    texf = tex.astype(np.float32)
+    W, H = size; ss = 2; W2, H2 = W * ss, H * ss
     img = np.zeros((H2, W2, 3), np.float32); img[:] = bg
     zbuf = np.full((H2, W2), np.inf, np.float32)
-    V = rot(0, 0, 0)
     ay, ap = math.radians(yaw), math.radians(pitch)
     Ry = np.array([[math.cos(ay), 0, -math.sin(ay)], [0, 1, 0], [math.sin(ay), 0, math.cos(ay)]])
     Rp = np.array([[1, 0, 0], [0, math.cos(ap), -math.sin(ap)], [0, math.sin(ap), math.cos(ap)]])
     View = Rp @ Ry
     light = np.array([-0.35, 0.55, -0.85]); light /= np.linalg.norm(light)
-    k = scale * ss
-    cx, cy = W2 / 2, H2 * 0.93
+    k = scale * ss; cx, cy = W2 / 2, H2 * cy_frac
     for c in cubes:
         M = mats[c['bone']]
-        for f, (A, B, Cc) in corners(c['origin'], c['size'], c['inflate']).items():
-            fx, fy, fw, fh = c['rects'][f]
-            if fw == 0 or fh == 0: continue
+        cs = corners(c['origin'], c['size'], 0)
+        for f, (fx, fy, fw, fh) in c.get('uv', {}).items():
+            A, B, Cc = cs[FACE_OF[f]]
             P3 = [View @ (M[:3, :3] @ np.array(p) + M[:3, 3]) for p in (A, B, Cc)]
-            S = [np.array([cx + p[0] * k, cy - p[1] * k, p[2]]) for p in P3]
-            e1, e2 = S[1] - S[0], S[2] - S[0]
+            S_ = [np.array([cx + p[0] * k, cy - p[1] * k, p[2]]) for p in P3]
+            e1, e2 = S_[1] - S_[0], S_[2] - S_[0]
             det = e1[0] * e2[1] - e1[1] * e2[0]
-            if abs(det) < 2.0: continue  # edge-on
+            if abs(det) < 0.5: continue
             n = np.cross(P3[1] - P3[0], P3[2] - P3[0]); n /= np.linalg.norm(n) + 1e-9
-            if n[2] > 0: n = -n  # the side facing the camera
-            shade = 0.66 + 0.36 * max(0.0, float(np.dot(n, light)))
-            xs = [S[0][0], S[1][0], S[2][0], S[0][0] + e1[0] + e2[0]]
-            ys = [S[0][1], S[1][1], S[2][1], S[0][1] + e1[1] + e2[1]]
-            x0, x1 = max(0, int(min(xs))), min(W2 - 1, int(max(xs)) + 1)
-            y0, y1 = max(0, int(min(ys))), min(H2 - 1, int(max(ys)) + 1)
+            if n[2] > 0: n = -n
+            shade = 0.80 + 0.22 * max(0.0, float(np.dot(n, light)))
+            xs_ = [S_[0][0], S_[1][0], S_[2][0], S_[0][0] + e1[0] + e2[0]]
+            ys_ = [S_[0][1], S_[1][1], S_[2][1], S_[0][1] + e1[1] + e2[1]]
+            x0, x1 = max(0, int(min(xs_))), min(W2 - 1, int(max(xs_)) + 1)
+            y0, y1 = max(0, int(min(ys_))), min(H2 - 1, int(max(ys_)) + 1)
             if x0 > x1 or y0 > y1: continue
             gx, gy = np.meshgrid(np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5)
-            dx, dy = gx - S[0][0], gy - S[0][1]
+            dx, dy = gx - S_[0][0], gy - S_[0][1]
             s = (dx * e2[1] - dy * e2[0]) / det
             t = (e1[0] * dy - e1[1] * dx) / det
             inside = (s >= 0) & (s < 1) & (t >= 0) & (t < 1)
             if not inside.any(): continue
-            z = S[0][2] + s * e1[2] + t * e2[2]
+            z = S_[0][2] + s * e1[2] + t * e2[2]
             u = np.clip((s * fw).astype(int), 0, fw - 1) + fx
             v = np.clip((t * fh).astype(int), 0, fh - 1) + fy
-            texel = tex[v, u]
+            texel = texf[v, u]
             ok = inside & (texel[..., 3] > 127) & (z < zbuf[y0:y1 + 1, x0:x1 + 1] - 1e-4)
             zb = zbuf[y0:y1 + 1, x0:x1 + 1]; ib = img[y0:y1 + 1, x0:x1 + 1]
             zb[ok] = z[ok]; ib[ok] = texel[..., :3][ok] * shade
-    out = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8)).resize((W, H), Image.LANCZOS)
-    return out
+    return Image.fromarray(np.clip(img, 0, 255).astype(np.uint8)).resize((W, H), Image.LANCZOS)
