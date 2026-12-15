@@ -1,18 +1,51 @@
 {
-  "format_version": "1.10.0",
-  "minecraft:client_entity": {
-    "description": {
-      "identifier": "aic:companion",
-      "materials": { "default": "entity_alphatest" },
-      "textures": { "default": "textures/entity/steve" },
-      "geometry": { "default": "geometry.humanoid.custom" },
-      "animations": {
-        "move": "animation.humanoid.move",
-        "look_at_target": "animation.humanoid.look_at_target.default"
-      },
-      "scripts": { "animate": ["move", "look_at_target"] },
-      "render_controllers": ["controller.render.default"],
-      "spawn_egg": { "base_color": "#f7b5d1", "overlay_color": "#ffffff" }
-    }
+ "format_version": "1.10.0",
+ "minecraft:client_entity": {
+  "description": {
+   "identifier": "aic:companion",
+   "materials": {
+    "default": "entity_alphatest"
+   },
+   "textures": {
+    "default": "textures/entity/steve",
+    "doudou": "textures/entity/doudou"
+   },
+   "geometry": {
+    "default": "geometry.humanoid.custom",
+    "doudou": "geometry.aic.doudou"
+   },
+   "animations": {
+    "walk": "animation.aic.walk",
+    "look_at_target": "animation.humanoid.look_at_target.default",
+    "cape": "animation.aic.doudou.cape",
+    "skirt": "animation.aic.doudou.skirt",
+    "idle": "animation.aic.doudou.idle"
+   },
+   "scripts": {
+    "pre_animation": [
+     "variable.tcos0 = math.cos(query.modified_distance_moved * 38.17) * math.clamp(query.modified_move_speed, 0, 1) * 57.3;"
+    ],
+    "animate": [
+     "walk",
+     "look_at_target",
+     {
+      "cape": "query.property('aic:skin') == 1"
+     },
+     {
+      "skirt": "query.property('aic:skin') == 1"
+     },
+     {
+      "idle": "query.property('aic:skin') == 1"
+     }
+    ]
+   },
+   "render_controllers": [
+    "controller.render.aic_companion"
+   ],
+   "spawn_egg": {
+    "base_color": "#f7b5d1",
+    "overlay_color": "#ffffff"
+   }
   }
+ }
 }

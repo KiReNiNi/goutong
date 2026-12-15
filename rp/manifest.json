@@ -4,10 +4,26 @@
     "name": "AI Companions RP",
     "description": "Looks for AI companion characters",
     "uuid": "f4ccf182-53e4-4bd9-b72d-19212593c767",
-    "version": [1, 0, 0],
-    "min_engine_version": [1, 21, 0]
+    "version": [
+      1,
+      1,
+      0
+    ],
+    "min_engine_version": [
+      1,
+      21,
+      0
+    ]
   },
   "modules": [
-    { "type": "resources", "uuid": "195874d6-7041-4c2b-9c75-55fbfec6fabd", "version": [1, 0, 0] }
+    {
+      "type": "resources",
+      "uuid": "195874d6-7041-4c2b-9c75-55fbfec6fabd",
+      "version": [
+        1,
+        1,
+        0
+      ]
+    }
   ]
 }

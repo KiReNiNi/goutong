@@ -36,10 +36,18 @@ function playerByName(name) {
 }
 function result(id, ok, msg, data) { pendingResults.push({ id, ok, msg, data }); }
 
+// Each AI's look (resource pack render controller picks model + texture by this property). 0 = Steve.
+const SKINS = { Claude: 1 };
+function applySkin(e) {
+  const want = SKINS[e.nameTag] ?? 0;
+  if (safe(() => e.getProperty("aic:skin")) !== want) safe(() => e.setProperty("aic:skin", want));
+}
+
 // Re-attach to companions that already exist after a server restart.
 function rediscover() {
   for (const e of dim().getEntities({ type: "aic:companion" })) {
     if (e.nameTag && !bots.has(e.nameTag)) bots.set(e.nameTag, { id: e.id, mode: "idle" });
+    applySkin(e);
   }
   for (const w of dim().getEntities({ type: "aic:waypoint" })) {
     if (![...bots.values()].some((b) => b.waypointId === w.id)) safe(() => w.remove());
@@ -114,6 +122,7 @@ const handlers = {
     }
     const e = dim().spawnEntity("aic:companion", loc);
     e.nameTag = c.bot;
+    applySkin(e);
     bots.set(c.bot, { id: e.id, mode: where.startsWith("next to") ? "follow" : "idle", followName: where.startsWith("next to") ? where.slice(8) : undefined });
     world.sendMessage(`§d${c.bot}§r joined the world`);
     return [true, `Spawned ${c.bot} ${where}`, { location: round(loc) }];

@@ -13,8 +13,11 @@ import json, os, shutil, subprocess, sys, tempfile, urllib.parse, zipfile
 
 REPO, BDS, WORLD = sys.argv[1:4]
 CACHE = "/opt/mcai/addons-cache"
-AIC_BP = {"pack_id": "8e6caa2f-efea-4b3d-919a-5df34c252922", "version": [1, 0, 0]}
-AIC_RP = {"pack_id": "f4ccf182-53e4-4bd9-b72d-19212593c767", "version": [1, 0, 0]}
+def _own(kind):
+    h = json.load(open(os.path.join(REPO, kind, "manifest.json"), encoding="utf-8"))["header"]
+    return {"pack_id": h["uuid"], "version": h["version"]}
+AIC_BP = _own("bp")  # version comes from the manifest: bump it there when the packs change,
+AIC_RP = _own("rp")  # otherwise phones keep using their cached old copy
 report = []
 SEEN = set()
 

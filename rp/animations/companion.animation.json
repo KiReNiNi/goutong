@@ -1,0 +1,93 @@
+{
+ "format_version": "1.8.0",
+ "animations": {
+  "animation.aic.walk": {
+   "loop": true,
+   "bones": {
+    "rightLeg": {
+     "rotation": [
+      "variable.tcos0 * 1.0",
+      0,
+      0
+     ]
+    },
+    "leftLeg": {
+     "rotation": [
+      "-variable.tcos0 * 1.0",
+      0,
+      0
+     ]
+    },
+    "rightArm": {
+     "rotation": [
+      "-variable.tcos0 * 0.8",
+      0,
+      0
+     ]
+    },
+    "leftArm": {
+     "rotation": [
+      "variable.tcos0 * 0.8",
+      0,
+      0
+     ]
+    }
+   }
+  },
+  "animation.aic.doudou.cape": {
+   "loop": true,
+   "bones": {
+    "cape": {
+     "rotation": [
+      "math.clamp(query.modified_move_speed, 0, 1) * 55 + math.sin(query.life_time * 110) * 2.5 + math.sin(query.life_time * 760) * 4 * math.clamp(query.modified_move_speed, 0, 1)",
+      0,
+      0
+     ]
+    },
+    "drape": {
+     "rotation": [
+      "math.clamp(query.modified_move_speed, 0, 1) * 18 + math.sin(query.life_time * 690) * 2 * math.clamp(query.modified_move_speed, 0, 1)",
+      0,
+      0
+     ]
+    }
+   }
+  },
+  "animation.aic.doudou.skirt": {
+   "loop": true,
+   "bones": {
+    "skirt": {
+     "rotation": [
+      0,
+      "variable.tcos0 * 0.1",
+      0
+     ],
+     "scale": [
+      "1 + math.clamp(query.modified_move_speed, 0, 1) * 0.12",
+      1,
+      "1 + math.clamp(query.modified_move_speed, 0, 1) * 0.18"
+     ]
+    }
+   }
+  },
+  "animation.aic.doudou.idle": {
+   "loop": true,
+   "bones": {
+    "tassel": {
+     "rotation": [
+      "math.sin(query.life_time * 420) * 14 * math.clamp(query.modified_move_speed, 0, 1)",
+      0,
+      "math.sin(query.life_time * 160) * (4 + 14 * math.clamp(query.modified_move_speed, 0, 1))"
+     ]
+    },
+    "sprout": {
+     "rotation": [
+      0,
+      0,
+      "math.sin(query.life_time * 100) * 6"
+     ]
+    }
+   }
+  }
+ }
+}

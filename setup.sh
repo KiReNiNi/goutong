@@ -43,8 +43,8 @@ say "5/8 安装 AI 伙伴附加包"
 rm -rf behavior_packs/aic_bp resource_packs/aic_rp
 cp -r $BASE/repo/bp behavior_packs/aic_bp
 cp -r $BASE/repo/rp resource_packs/aic_rp
-echo "[{\"pack_id\":\"$BP_UUID\",\"version\":[1,0,0]}]" > "$W/world_behavior_packs.json"
-echo "[{\"pack_id\":\"$RP_UUID\",\"version\":[1,0,0]}]" > "$W/world_resource_packs.json"
+echo "[{\"pack_id\":\"$BP_UUID\",\"version\":[1,1,0]}]" > "$W/world_behavior_packs.json"
+echo "[{\"pack_id\":\"$RP_UUID\",\"version\":[1,1,0]}]" > "$W/world_resource_packs.json"
 python3 - <<'EOF'
 import json
 p='/opt/mcai/bds/config/default/permissions.json'; d=json.load(open(p))
