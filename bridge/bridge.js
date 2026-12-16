@@ -6,7 +6,8 @@
 import http from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync, appendFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 
 // what the last mcai-update did (packs installed, errors) — written by update.sh
 // only shown for 15 minutes after an update, so everyday look-arounds stay short (cheaper for the AI)
@@ -46,6 +47,28 @@ function enqueue(bot, action, args, waitMs) {
   });
 }
 
+// ---------- commands that only the server console can run, or whose answer only the console sees ----------
+// (op/deop/allowlist; locate prints coordinates as text, which a script never gets back)
+const CONSOLE = "/opt/mcai/console";
+const CONSOLE_CMDS = /^(op|deop|allowlist|whitelist|kick|list|locate|permission)\b/i;
+async function consoleCommand(cmd) {
+  let line = cmd.trim().replace(/^\//, "").replace(/[\r\n]/g, " ");
+  if (/^locate\b/i.test(line)) {
+    const p = latestState?.players?.[0]?.name;
+    if (!p) return { isError: true, text: "No player is online to search from." };
+    line = `execute as "${p}" at @s run ${line}`;
+  }
+  const since = Math.floor(Date.now() / 1000) - 1;
+  try { appendFileSync(CONSOLE, line + "\n"); }
+  catch (err) { return { isError: true, text: `Could not reach the server console: ${err}` }; }
+  await new Promise((r) => setTimeout(r, 2000));
+  let out = "";
+  try { out = execFileSync("journalctl", ["-u", "mcai-bds", "--since", `@${since}`, "-o", "cat", "--no-pager"], { encoding: "utf8", timeout: 5000 }); }
+  catch (err) { out = ""; }
+  const lines = out.split("\n").map((l) => l.trim()).filter((l) => l && !/Running AutoCompaction|Profiler|^NO LOG FILE/i.test(l)).slice(-12);
+  return { text: JSON.stringify({ ok: true, ran: line, server_said: lines.length ? lines : ["(nothing printed)"] }) };
+}
+
 // ---------- MCP tool definitions ----------
 const BOT = { type: "string", description: "Your companion's name, e.g. Claude, GPT or Grok. Each AI controls its own companion." };
 const XYZ = { x: { type: "integer" }, y: { type: "integer" }, z: { type: "integer" } };
@@ -61,7 +84,7 @@ const tools = [
   { name: "attack", action: "attack", description: "Fight the nearest mob (optionally of one type, e.g. zombie) until it is gone. Waits up to 30 s.", inputSchema: { type: "object", properties: { bot: BOT, type: { type: "string" } }, required: ["bot"] } },
   { name: "give_item", action: "give_item", description: "Drop items from your companion's inventory at a player's feet (must be within 6 blocks).", inputSchema: { type: "object", properties: { bot: BOT, player: { type: "string" }, item: { type: "string" }, count: { type: "integer" } }, required: ["bot", "player", "item"] } },
   { name: "wait_for_event", action: null, description: "Sleep until something happens in the game (a player chats or joins/leaves, a fight starts or ends, a companion gets hurt or stuck), then return those events. Use this in a loop when you are playing on your own, instead of polling. Returns an empty list after timeout_seconds.", inputSchema: { type: "object", properties: { bot: BOT, timeout_seconds: { type: "integer", description: "1-110, default 50" } }, required: ["bot"] } },
-  { name: "run_command", action: "command", description: "Run a Minecraft game command on the server as admin, without a slash: e.g. 'difficulty easy', 'time set day', 'weather clear', 'gamerule keepinventory true', 'op <player>', 'tp <player> <x> <y> <z>'. Only do this when the player asks or clearly wants it.", inputSchema: { type: "object", properties: { bot: BOT, command: { type: "string" } }, required: ["command"] } },
+  { name: "run_command", action: "command", description: "Run a Minecraft game command on the server as admin, without a slash: e.g. 'difficulty easy', 'time set day', 'weather clear', 'gamerule keepinventory true', 'op <player>', 'tp <player> <x> <y> <z>'. 'locate structure village' (or locate biome ...) searches from the player and returns the coordinates in server_said. Only do this when the player asks or clearly wants it.", inputSchema: { type: "object", properties: { bot: BOT, command: { type: "string" } }, required: ["command"] } },
   { name: "update_server", action: null, description: "Pull the latest companion code from GitHub and restart the game server and this bridge (players get disconnected for ~20 s; reconnect and respawn your companion afterwards). Only when asked to update.", inputSchema: { type: "object", properties: {} } },
   { name: "craft", action: "craft", description: "Craft from your companion's own inventory (no crafting table needed). Items: planks (from any logs, or e.g. oak_planks), stick, crafting_table, chest, furnace, torch, bread, bed, shield, bowl, ladder, and wooden/stone/iron/diamond _pickaxe/_axe/_sword/_shovel/_hoe. times = how many times to repeat.", inputSchema: { type: "object", properties: { bot: BOT, item: { type: "string" }, times: { type: "integer" } }, required: ["bot", "item"] } },
   { name: "cook", action: "cook", description: "Cook/smelt raw meat, fish, potatoes, raw ores, sand or cobblestone in your companion's inventory. Needs a furnace item in the inventory and fuel (coal, charcoal, planks or logs). item = only that raw item (e.g. beef); omit to cook everything.", inputSchema: { type: "object", properties: { bot: BOT, item: { type: "string" } }, required: ["bot"] } },
@@ -90,6 +113,7 @@ async function callTool(name, args = {}) {
     return { text: JSON.stringify({ game_connected: gameOnline(), seconds_since_update: Math.round((Date.now() - lastSync) / 1000), game_error: gameError || undefined, ...latestState, recent_results: recentResults.slice(-4), server_info: serverInfo() }, null, 1) };
   }
   if (!args.bot && t.action !== "command") return { isError: true, text: "bot is required" };
+  if (t.action === "command" && CONSOLE_CMDS.test(String(args.command ?? "").trim().replace(/^\//, ""))) return consoleCommand(String(args.command));
   if (!gameOnline()) return { isError: true, text: "The game server is not connected right now." };
   const { bot, ...rest } = args;
   const r = await enqueue(String(bot ?? "server").slice(0, 24), t.action, rest, WAIT_MS[t.action] ?? WAIT_MS.default);

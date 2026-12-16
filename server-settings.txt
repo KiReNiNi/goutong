@@ -9,3 +9,5 @@ default-player-permission-level=operator
 texturepacks-required=true
 # 装模组后的新世界（旧世界 "Bedrock level" 留着没删）
 level-name=Nini World
+# 伙伴离你远了也能动（默认4，越大服务器越累）
+tick-distance=6
