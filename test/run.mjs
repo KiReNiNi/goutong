@@ -124,6 +124,17 @@ r = await tool("plant", { bot: "Claude", x: fx, y: 63, z: fz });
 check("plant wheat seeds", r.data.ok === true && fake.overworld.blockAt({ x: fx, y: 64, z: fz }) === "minecraft:wheat", r.data.msg);
 r = await tool("harvest", { bot: "Claude" });
 check("unripe wheat is left alone", r.data.ok === false, r.data.msg);
+
+// life: with nobody giving orders, Claude finds work on its own (chops a real tree, makes a pickaxe, mines stone)
+for (let y = 64; y <= 68; y++) fake.overworld.blocks.set(`-6,${y},4`, "minecraft:birch_log");
+for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) fake.overworld.blocks.set(`${-6 + dx},69,${4 + dz}`, "minecraft:birch_leaves");
+for (let y = 64; y <= 66; y++) fake.overworld.blocks.set(`3,${y},10`, "minecraft:oak_log"); // a log pillar with no leaves: someone's build
+for (let x = -4; x <= -2; x++) fake.overworld.blocks.set(`${x},64,-6`, "minecraft:stone");
+await sleep(30000);
+const inv2 = (await comp("Claude")).inventory;
+check("on its own: chopped the tree", fake.overworld.blockAt({ x: -6, y: 64, z: 4 }) === "minecraft:air", JSON.stringify(inv2));
+check("on its own: left the log pillar alone", fake.overworld.blockAt({ x: 3, y: 64, z: 10 }) === "minecraft:oak_log");
+check("on its own: made a pickaxe and mined stone", !!(inv2["minecraft:cobblestone"] || inv2["minecraft:stone_pickaxe"]), JSON.stringify(inv2) + " said: " + log.slice(-4).join(" | "));
 const final = await state();
 check("waypoints cleaned up", fake.overworld.getEntities({ type: "aic:waypoint" }).length === 0);
 console.log("\nFinal state seen by the AI:\n" + JSON.stringify(final.companions.map(({ nearby, ...x }) => x), null, 1));

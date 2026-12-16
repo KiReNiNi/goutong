@@ -381,6 +381,8 @@ const handlers = {
 function runCommandFromAI(c) {
   try {
     if (c.action !== "spawn" && c.action !== "command" && !botEntity(c.bot)) return result(c.id, false, `${c.bot} is not in the world. Use spawn first.`);
+    // the AI is steering: pause the companion's own plans for a minute
+    const bb = bots.get(c.bot); if (bb && c.action !== "command") { bb.job = null; bb.aiHoldUntil = system.currentTick + 20 * 60; }
     const r = handlers[c.action]?.(c);
     if (r === undefined) return result(c.id, false, `Unknown action ${c.action}`);
     if (r) result(c.id, r[0], r[1], r[2]);
@@ -633,6 +635,200 @@ function inventorySummary(e) {
   return out;
 }
 
+// ---------- life: what a companion does on its own, like a player (no AI, no tokens) ----------
+// Stays within LEASH blocks of the player, and in the meantime: picks things up, crafts better tools,
+// cooks, harvests ripe crops, chops trees, mines exposed stone and ores, hunts when it has no food.
+// A command from the AI (go_to, attack...) takes over; "Claude 过来" follows for a while; "Claude 停" stops it.
+const LEASH = 28, COME_BACK = 12;
+const STONE_DROP = {
+  "minecraft:stone": ["cobblestone", 1], "minecraft:cobblestone": ["cobblestone", 1], "minecraft:deepslate": ["cobbled_deepslate", 1],
+  "minecraft:granite": ["granite", 1], "minecraft:diorite": ["diorite", 1], "minecraft:andesite": ["andesite", 1], "minecraft:tuff": ["tuff", 1],
+  "minecraft:coal_ore": ["coal", 1], "minecraft:deepslate_coal_ore": ["coal", 1],
+  "minecraft:iron_ore": ["raw_iron", 1, 2], "minecraft:deepslate_iron_ore": ["raw_iron", 1, 2],
+  "minecraft:copper_ore": ["raw_copper", 3, 2], "minecraft:deepslate_copper_ore": ["raw_copper", 3, 2],
+  "minecraft:gold_ore": ["raw_gold", 1, 3], "minecraft:deepslate_gold_ore": ["raw_gold", 1, 3],
+  "minecraft:diamond_ore": ["diamond", 1, 4], "minecraft:deepslate_diamond_ore": ["diamond", 1, 4],
+};
+const NATURAL_STONE = new Set(["minecraft:stone", "minecraft:deepslate", "minecraft:granite", "minecraft:diorite", "minecraft:andesite", "minecraft:tuff"]);
+const isOre = (t) => t.endsWith("_ore") && t in STONE_DROP;
+const PICK_TIER = { wooden_pickaxe: 1, golden_pickaxe: 1, stone_pickaxe: 2, iron_pickaxe: 3, diamond_pickaxe: 4, netherite_pickaxe: 4 };
+const FOOD_ANIMALS = ["minecraft:cow", "minecraft:pig", "minecraft:sheep", "minecraft:chicken", "minecraft:rabbit"];
+const isLogBlock = (t) => !!t && /_(log|stem)$/.test(t) && !t.includes("stripped");
+const isLeaves = (t) => !!t && (t.endsWith("_leaves") || t.includes("leaves"));
+const say = (name, text) => world.sendMessage(`<§d${name}§r> ${text}`);
+
+function pickTier(e) {
+  let best = 0;
+  const all = { ...inventorySummary(e) };
+  const w = getEquip(e).weapon; if (w) all[w] = 1;
+  for (const id of Object.keys(all)) best = Math.max(best, PICK_TIER[id.replace("minecraft:", "")] ?? 0);
+  return best;
+}
+const has = (e, id) => countMatching(e, eq(id)) > 0 || getEquip(e).weapon === "minecraft:" + id;
+const foodCount = (e) => Object.entries(inventorySummary(e)).reduce((n, [id, k]) => n + ((id.replace("minecraft:", "") in FOOD && id !== "minecraft:rotten_flesh") ? k : 0), 0);
+
+// instant chores: crafting and cooking from what's in the bag
+function chores(name, e) {
+  let did = "";
+  const make = (item, n = 1) => { for (let i = 0; i < n; i++) if (!craftOnce(e, item)[0]) return false; return true; };
+  const logs = countMatching(e, (id) => !!woodOf(id));
+  if (countMatching(e, isPlanks) < 8 && logs > 0) make("planks", Math.min(logs, 2));
+  if (countMatching(e, eq("stick")) < 4 && countMatching(e, isPlanks) >= 2) make("stick");
+  const tier = pickTier(e);
+  if (tier < 1 && make("wooden_pickaxe")) did = "做了一把木镐";
+  if (tier < 2 && countMatching(e, isStoneMat) >= 3 && make("stone_pickaxe")) did = "做了一把石镐";
+  if (tier < 3 && countMatching(e, eq("iron_ingot")) >= 3 && make("iron_pickaxe")) did = "做了一把铁镐";
+  const wpn = (getEquip(e).weapon ?? "").replace("minecraft:", "");
+  if (!/sword|axe/.test(wpn) && !has(e, "wooden_sword") && make("wooden_sword")) did ||= "做了一把木剑";
+  if (!/stone_sword|iron_sword|diamond_sword/.test(wpn) && countMatching(e, isStoneMat) >= 2 && !has(e, "stone_sword") && make("stone_sword")) did ||= "做了一把石剑";
+  if (!/iron_sword|diamond_sword/.test(wpn) && countMatching(e, eq("iron_ingot")) >= 2 && !has(e, "iron_sword") && make("iron_sword")) did ||= "做了一把铁剑";
+  if (!has(e, "furnace") && countMatching(e, isStoneMat) >= 12) make("furnace");
+  if (has(e, "furnace")) {
+    const raw = Object.keys(COOK).some((r) => r !== "cobblestone" && r !== "sand" && countMatching(e, eq(r)) > 0);
+    if (raw) { const r = handlers.cook({ bot: name, args: {} }); if (r[0]) did ||= "烤了点东西"; }
+  }
+  if (countMatching(e, isCoal) > 0 && countMatching(e, eq("torch")) < 8 && countMatching(e, eq("stick")) > 0) make("torch");
+  if (countMatching(e, eq("wheat")) >= 3) make("bread");
+  equipBest(e);
+  return did;
+}
+
+// find things to do nearby (cheap scans, only when choosing a job)
+function scanFor(e, r, ylo, yhi, test) {
+  const o = { x: Math.floor(e.location.x), y: Math.floor(e.location.y), z: Math.floor(e.location.z) };
+  let best, bd = 1e9;
+  for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
+    const hd = Math.hypot(dx, dz); if (hd > r || hd >= bd) continue;
+    for (let dy = ylo; dy <= yhi; dy++) {
+      const pos = { x: o.x + dx, y: o.y + dy, z: o.z + dz };
+      const bl = safe(() => e.dimension.getBlock(pos));
+      if (bl && test(bl.typeId, pos, bl)) { best = pos; bd = hd + Math.abs(dy) * 0.5; break; }
+    }
+  }
+  return best;
+}
+const blockAt = (d, p) => safe(() => d.getBlock(p)?.typeId) ?? "";
+function naturalTree(d, pos) { // a trunk with leaves on top, not a log in someone's house
+  let top = pos.y;
+  while (top - pos.y < 12 && isLogBlock(blockAt(d, { ...pos, y: top + 1 }))) top++;
+  for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) for (let dy = -1; dy <= 2; dy++)
+    if (isLeaves(blockAt(d, { x: pos.x + dx, y: top + dy, z: pos.z + dz }))) return true;
+  return false;
+}
+function exposed(d, p) {
+  return [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]].some(([a, b, c]) => blockAt(d, { x: p.x + a, y: p.y + b, z: p.z + c }) === "minecraft:air");
+}
+
+function chooseJob(name, b, e, p) {
+  const d = e.dimension, bad = (b.bad ??= new Set());
+  const key = (q) => `${q.x},${q.y},${q.z}`;
+  const nearPlayer = (q) => Math.hypot(q.x - p.location.x, q.z - p.location.z) <= LEASH - 4;
+  // ripe crops
+  const crop = scanFor(e, 8, -2, 2, (t, q, bl) => { const c = t.replace("minecraft:", ""); return c in CROP_SEED && (blockState(bl, "growth") ?? 0) >= 7 && nearPlayer(q); });
+  if (crop) return { kind: "harvest", pos: crop, say: "庄稼熟了，我去收" };
+  // food
+  if (foodCount(e) < 4) {
+    const prey = safe(() => d.getEntities({ location: e.location, maxDistance: 16 }).filter((x) => FOOD_ANIMALS.includes(x.typeId) && !x.getComponent?.("minecraft:is_baby") && nearPlayer(x.location)));
+    if (prey?.length >= 2) { prey.sort((a, c) => dist(a.location, e.location) - dist(c.location, e.location)); return { kind: "hunt", target: prey[0], say: "没吃的了，我去打点肉" }; }
+  }
+  // wood
+  const wood = countMatching(e, (id) => !!woodOf(id)) + countMatching(e, isPlanks) / 4;
+  if (wood < 24) {
+    const log = scanFor(e, 12, -1, 3, (t, q) => isLogBlock(t) && !bad.has(key(q)) && nearPlayer(q) && naturalTree(d, q));
+    if (log) return { kind: "chop", pos: log, say: "我去砍点树" };
+  }
+  // stone and ores (needs a pickaxe)
+  const tier = pickTier(e);
+  if (tier >= 1) {
+    const ore = scanFor(e, 12, -1, 3, (t, q) => isOre(t) && (STONE_DROP[t][2] ?? 1) <= tier && !bad.has(key(q)) && nearPlayer(q) && exposed(d, q));
+    if (ore) return { kind: "mine", pos: ore, say: "那边有矿，我去挖" };
+    if (countMatching(e, isStoneMat) < 32) {
+      const st = scanFor(e, 12, 0, 3, (t, q) => NATURAL_STONE.has(t) && !bad.has(key(q)) && nearPlayer(q) && exposed(d, q));
+      if (st) return { kind: "mine", pos: st, say: "我去挖点石头" };
+    }
+  }
+  return null;
+}
+
+function reachSpot(e, pos) { // somewhere to stand next to a block
+  for (const [a, c] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
+    const s = standableNear(e.dimension, { x: pos.x + a, y: pos.y, z: pos.z + c });
+    if (s && Math.abs(s.y - pos.y) <= 3) return s;
+  }
+  return standableNear(e.dimension, pos);
+}
+
+function doJob(name, b, e) {
+  const j = b.job, d = e.dimension;
+  if (j.kind === "hunt") {
+    if (!alive(j.target)) { b.job = null; system.runTimeout(() => collectItems(name), 10); return; }
+    startAutoAttack(name, b, j.target, "hunting for food"); b.job = null; return;
+  }
+  const center = { x: j.pos.x + 0.5, y: j.pos.y + 0.5, z: j.pos.z + 0.5 };
+  if (dist(e.location, center) > REACH - 0.8) {
+    // walk there; give up on spots it can't reach
+    b.jobStuck = dist(e.location, b.jobLast ?? e.location) < 0.3 ? (b.jobStuck ?? 0) + 1 : 0;
+    b.jobLast = { ...e.location };
+    if (b.jobStuck > 12 || system.currentTick - j.since > 20 * 40) { b.bad.add(`${j.pos.x},${j.pos.y},${j.pos.z}`); b.job = null; clearWaypoint(name); return; }
+    const s = j.stand ??= reachSpot(e, j.pos);
+    if (!s) { b.bad.add(`${j.pos.x},${j.pos.y},${j.pos.z}`); b.job = null; return; }
+    setWaypoint(name, nextLeg(e, s));
+    return;
+  }
+  clearWaypoint(name);
+  const t = blockAt(d, j.pos);
+  if (j.kind === "chop") {
+    if (!isLogBlock(t)) { b.job = null; return; }
+    // take the whole trunk it can reach
+    let y = j.pos.y;
+    while (isLogBlock(blockAt(d, { ...j.pos, y })) && y - Math.floor(e.location.y) <= REACH) { cmd(d, `setblock ${j.pos.x} ${y} ${j.pos.z} air destroy`); y++; }
+    system.runTimeout(() => collectItems(name), 8);
+    b.job = null; return;
+  }
+  if (j.kind === "mine") {
+    const drop = STONE_DROP[t];
+    if (!drop) { b.job = null; return; }
+    cmd(d, `setblock ${j.pos.x} ${j.pos.y} ${j.pos.z} air`);
+    giveItem(e, "minecraft:" + drop[0], drop[1]);
+    b.job = null; return;
+  }
+  if (j.kind === "harvest") {
+    handlers.harvest({ bot: name, args: { radius: 4 } });
+    b.job = null; return;
+  }
+  b.job = null;
+}
+
+function lifeTick() {
+  for (const [name, b] of bots) {
+    const e = botEntity(name);
+    if (!e || b.retreating || b.life === false) continue;
+    if (b.mode === "goto" || b.mode === "attack" || b.task) continue;
+    if (b.followUntil && system.currentTick < b.followUntil) continue; // told to come along for a while
+    if (b.aiHoldUntil && system.currentTick < b.aiHoldUntil) continue; // the AI is giving orders right now
+    const p = playerByName(b.followName) ?? world.getAllPlayers()[0];
+    if (!p) continue;
+    b.followName = p.name;
+    const far = Math.hypot(e.location.x - p.location.x, e.location.z - p.location.z);
+    // too far from the player: drop the job and walk back
+    if (far > LEASH || (b.mode === "follow" && far > COME_BACK)) { b.job = null; b.mode = "follow"; continue; }
+    b.mode = "life";
+    if (system.currentTick % 40 < 20) { const c = chores(name, e); if (c && system.currentTick - (b.lastSay ?? -9999) > 20 * 30) { say(name, c); b.lastSay = system.currentTick; } }
+    if (system.currentTick % 60 < 20) collectItems(name);
+    if (!b.job && system.currentTick - (b.lastChoose ?? -9999) >= 60) {
+      b.lastChoose = system.currentTick;
+      const j = chooseJob(name, b, e, p);
+      if (j) {
+        j.since = system.currentTick; b.job = j; b.jobStuck = 0;
+        if (j.say && j.kind !== b.lastJobKind && system.currentTick - (b.lastSay ?? -9999) > 20 * 45) { say(name, j.say); b.lastSay = system.currentTick; }
+        b.lastJobKind = j.kind;
+      } else if (far > 8) { setWaypoint(name, nextLeg(e, p.location)); } else clearWaypoint(name);
+    }
+    if (b.job) doJob(name, b, e);
+    if (b.bad?.size > 200) b.bad.clear();
+  }
+}
+
 // ---------- per-tick behaviour ----------
 function tickBots() {
   for (const [name, b] of bots) {
@@ -663,7 +859,7 @@ function tickBots() {
       const t = entityById(b.targetId);
       if (!t) {
         clearWaypoint(name);
-        if (b.auto) { b.mode = b.prevMode === "goto" ? "idle" : (b.prevMode ?? "idle"); b.auto = false; event("fight_over", name, `${name} won the fight`); }
+        if (b.auto) { b.mode = b.prevMode === "goto" ? "idle" : (b.prevMode ?? "idle"); if (b.mode === "life") clearWaypoint(name); b.auto = false; event("fight_over", name, `${name} won the fight`); }
         else b.mode = "idle";
         if (b.task) { result(b.task, true, "Target defeated or gone"); b.task = undefined; }
         system.runTimeout(() => collectItems(name), 10);
@@ -713,8 +909,8 @@ function instincts() {
     // very slow natural regeneration out of combat (food is much faster)
     if (b.mode !== "attack" && hp < 40 && (system.currentTick % 300) < 10) heal(e, 1);
     // guard: hit monsters close to me or to the player I follow
-    if (!b.retreating && (b.mode === "idle" || b.mode === "follow")) {
-      const p = b.mode === "follow" ? playerByName(b.followName) : undefined;
+    if (!b.retreating && (b.mode === "idle" || b.mode === "follow" || b.mode === "life")) {
+      const p = b.mode !== "idle" ? playerByName(b.followName) : undefined;
       const m = nearestHostile(e.dimension, e.location, 10) ?? (p ? nearestHostile(p.dimension, p.location, 12) : undefined);
       if (m) startAutoAttack(name, b, m, p ? `protecting ${p.name}` : "self-defense");
     }
@@ -739,7 +935,7 @@ safe(() => world.afterEvents.playerSpawn.subscribe((ev) => {
   // the server is allow-listed, so whoever gets in is the owner: make them operator
   for (const t of [() => p.setOp(true), () => { p.commandPermissionLevel = 2; }]) { try { t(); break; } catch {} }
   // idle companions go back to following
-  for (const [, b] of bots) if (b.mode === "idle") { b.mode = "follow"; b.followName = p.name; }
+  for (const [, b] of bots) if (b.mode === "idle" && b.life !== false) { b.mode = "follow"; b.followName = p.name; }
 }));
 safe(() => world.afterEvents.playerLeave.subscribe((ev) => event("player_left", undefined, `${ev.playerName} left the game`)));
 // in-game chat (needs the beta chat event; silently skipped if not available)
@@ -747,12 +943,23 @@ safe(() => world.afterEvents.chatSend.subscribe((ev) => {
   event("chat", undefined, `${ev.sender.name}: ${ev.message}`, { from: ev.sender.name, message: ev.message });
   quickChatCommand(ev.sender, ev.message);
 }));
+// hand everything useful to the player (keeps what it's wearing/holding)
+function giveAllTo(name, player) {
+  const e = botEntity(name);
+  if (!e) return;
+  if (dist(e.location, player.location) > 8) { world.sendMessage(`<§d${name}§r> 我离你太远了，等我过去。`); const b = bots.get(name); b.mode = "follow"; b.followName = player.name; b.followUntil = system.currentTick + 20 * 30; return; }
+  const inv = container(e); let n = 0;
+  for (let i = 0; i < inv.size; i++) { const st = inv.getItem(i); if (!st) continue; player.dimension.spawnItem(st, player.location); inv.setItem(i, undefined); n += st.amount; }
+  world.sendMessage(`<§d${name}§r> ${n ? `给你了，一共 ${n} 个东西。` : "我包里是空的。"}`);
+}
 // simple chat commands that work even without the AI: "Claude 过来" / "Claude 停" / "Claude 打"
 function quickChatCommand(player, msg) {
   for (const [name, b] of bots) {
     if (!msg.toLowerCase().includes(name.toLowerCase())) continue;
-    if (/过来|跟着|跟我|come|follow/i.test(msg)) { b.mode = "follow"; b.followName = player.name; b.auto = false; world.sendMessage(`<§d${name}§r> 来了！`); }
-    else if (/停|别动|stop|stay/i.test(msg)) { b.mode = "idle"; b.auto = false; clearWaypoint(name); world.sendMessage(`<§d${name}§r> 好，我不动了。`); }
+    if (/给我|交出来|东西给|give me/i.test(msg)) { giveAllTo(name, player); }
+    else if (/自己玩|干活|去忙|随便玩|自由|work|go play/i.test(msg)) { b.life = true; b.followUntil = 0; b.job = null; b.mode = "follow"; b.followName = player.name; world.sendMessage(`<§d${name}§r> 好，我在附近找点事做。`); }
+    else if (/过来|跟着|跟我|come|follow/i.test(msg)) { b.life = true; b.job = null; b.mode = "follow"; b.followName = player.name; b.auto = false; b.followUntil = system.currentTick + 20 * 90; world.sendMessage(`<§d${name}§r> 来了！`); }
+    else if (/停|别动|stop|stay/i.test(msg)) { b.mode = "idle"; b.life = false; b.job = null; b.auto = false; clearWaypoint(name); world.sendMessage(`<§d${name}§r> 好，我不动了。叫我"干活"我再去忙。`); }
     else if (/打|攻击|attack|fight/i.test(msg)) {
       const e = botEntity(name); const m = e && nearestHostile(e.dimension, player.location, 16);
       if (m) startAutoAttack(name, b, m, `${player.name} told me to`); else world.sendMessage(`<§d${name}§r> 附近没看到怪物。`);
@@ -817,5 +1024,6 @@ async function sync() {
 
 system.runInterval(() => safe(rediscover), 100);
 system.runInterval(tickBots, 10);
+system.runInterval(() => safe(lifeTick), 20);
 system.runInterval(() => safe(instincts), 10);
 system.runInterval(sync, POLL_TICKS);

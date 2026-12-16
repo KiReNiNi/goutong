@@ -6,7 +6,7 @@
 import http from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
-import { readFileSync, statSync, appendFileSync } from "node:fs";
+import { readFileSync, statSync, appendFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
 // what the last mcai-update did (packs installed, errors) — written by update.sh
@@ -50,13 +50,15 @@ function enqueue(bot, action, args, waitMs) {
 // ---------- commands that only the server console can run, or whose answer only the console sees ----------
 // (op/deop/allowlist; locate prints coordinates as text, which a script never gets back)
 const CONSOLE = "/opt/mcai/console";
-const CONSOLE_CMDS = /^(op|deop|allowlist|whitelist|kick|list|locate|permission)\b/i;
+const CONSOLE_CMDS = /^(op|deop|allowlist|whitelist|kick|list|locate|permission|stop|save|reload|changesetting)\b/i;
 async function consoleCommand(cmd) {
   let line = cmd.trim().replace(/^\//, "").replace(/[\r\n]/g, " ");
-  if (/^locate\b/i.test(line)) {
-    const p = latestState?.players?.[0]?.name;
-    if (!p) return { isError: true, text: "No player is online to search from." };
-    line = `execute as "${p}" at @s run ${line}`;
+  if (!line) return { isError: true, text: "Empty command" };
+  // run it where the player is (locate, ~ coordinates, @s), except console-only commands
+  const p = latestState?.players?.[0]?.name;
+  if (!CONSOLE_CMDS.test(line) || /^locate\b/i.test(line)) {
+    if (p && !/^execute\b/i.test(line)) line = `execute as "${p}" at @s run ${line}`;
+    else if (/^locate\b/i.test(line)) return { isError: true, text: "No player is online to search from." };
   }
   const since = Math.floor(Date.now() / 1000) - 1;
   try { appendFileSync(CONSOLE, line + "\n"); }
@@ -124,7 +126,8 @@ async function callTool(name, args = {}) {
     return { text: JSON.stringify({ game_connected: gameOnline(), seconds_since_update: Math.round((Date.now() - lastSync) / 1000), game_error: gameError || undefined, ...latestState, recent_results: recentResults.slice(-4), server_info: serverInfo() }, null, 1) };
   }
   if (!args.bot && t.action !== "command") return { isError: true, text: "bot is required" };
-  if (t.action === "command" && CONSOLE_CMDS.test(String(args.command ?? "").trim().replace(/^\//, ""))) return consoleCommand(String(args.command));
+  // every game command goes through the server console when there is one, so the AI sees what the game answered
+  if (t.action === "command" && existsSync(CONSOLE)) return consoleCommand(String(args.command ?? ""));
   if (!gameOnline()) return { isError: true, text: "The game server is not connected right now." };
   const { bot, ...rest } = args;
   const r = await enqueue(String(bot ?? "server").slice(0, 24), t.action, rest, WAIT_MS[t.action] ?? WAIT_MS.default);
@@ -155,7 +158,7 @@ async function handleRpc(msg) {
   const ok = (result) => ({ jsonrpc: "2.0", id, result });
   switch (method) {
     case "initialize":
-      return ok({ protocolVersion: params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "minecraft-ai-companions", version: "0.1.0" }, instructions: "You control a companion character in a Minecraft Bedrock world shared with the user. Use get_world_state to look around, then act." });
+      return ok({ protocolVersion: params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "minecraft-ai-companions", version: "0.1.0" }, instructions: "You control a companion character in a Minecraft Bedrock world shared with the user. Use get_world_state to look around, then act. On its own (mode \"life\") the companion already plays like a player near the user: chops trees, mines stone and ores, crafts tools, cooks, harvests, hunts when out of food, fights monsters. You do not need to micro-manage it; any order you give pauses its own plans for a minute. Chat words the player can use without you: 过来 (come along), 干活/自己玩 (go do things), 停 (stop), 给我 (hand over items)." });
     case "ping": return ok({});
     case "tools/list": return ok({ tools: tools.map(({ action, ...t }) => t) });
     case "tools/call": {
