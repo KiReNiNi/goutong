@@ -69,6 +69,17 @@ async function consoleCommand(cmd) {
   return { text: JSON.stringify({ ok: true, ran: line, server_said: lines.length ? lines : ["(nothing printed)"] }) };
 }
 
+// The server only lets in players on the allow-list, so whoever joins gets operator (cheats, /locate, /tp...).
+// op only works while the player is online, so do it when they show up.
+const opped = new Set();
+function autoOp(players) {
+  for (const p of players ?? []) {
+    if (!p?.name || opped.has(p.name)) continue;
+    opped.add(p.name);
+    try { appendFileSync(CONSOLE, `op "${String(p.name).replace(/"/g, "")}"\n`); } catch {}
+  }
+}
+
 // ---------- MCP tool definitions ----------
 const BOT = { type: "string", description: "Your companion's name, e.g. Claude, GPT or Grok. Each AI controls its own companion." };
 const XYZ = { x: { type: "integer" }, y: { type: "integer" }, z: { type: "integer" } };
@@ -175,6 +186,7 @@ const server = http.createServer(async (req, res) => {
       if (!same(req.headers["x-game-secret"] ?? "", GAME_SECRET)) return send(res, 403, { error: "bad secret" });
       const body = JSON.parse((await readBody(req)) || "{}");
       latestState = body.state ?? latestState;
+      autoOp(latestState?.players);
       gameError = body.last_error ?? "";
       lastSync = Date.now();
       for (const ev of body.events ?? []) {

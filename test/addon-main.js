@@ -657,7 +657,8 @@ function tickBots() {
     } else if (b.mode === "follow") {
       const p = playerByName(b.followName);
       if (!p) { clearWaypoint(name); continue; } // player offline: wait here and resume when they come back
-      if (dist(e.location, p.location) > 4) setWaypoint(name, p.location); else clearWaypoint(name);
+      // far away: walk there in legs (mobs only path-find ~16 blocks at a time), like go_to
+      if (dist(e.location, p.location) > 4) setWaypoint(name, nextLeg(e, p.location)); else clearWaypoint(name);
     } else if (b.mode === "attack") {
       const t = entityById(b.targetId);
       if (!t) {
