@@ -103,8 +103,16 @@ def install(src_file, order):
         folder = os.path.join(BDS, "resource_packs" if kind == "resource" else "behavior_packs", f"addon_{uuid[:8]}")
         shutil.rmtree(folder, ignore_errors=True)
         shutil.copytree(d, folder)
-        if kind == "resource":
-            patch_player_files(folder, h.get('name', '?'))
+        if kind == "resource" and patch_player_files(folder, h.get('name', '?')) and isinstance(ver, list):
+            # changed files: give it a new version so phones download it again instead of using their old copy
+            ver = list(ver[:2]) + [int(ver[2]) + 100]
+            mp = os.path.join(folder, "manifest.json")
+            mm = load_manifest(mp) if os.path.exists(mp) else m
+            mm["header"]["version"] = ver
+            for mod in mm.get("modules", []):
+                mod["version"] = ver
+            json.dump(mm, open(mp, "w", encoding="utf-8"), indent=1, ensure_ascii=False)
+            BUMPED[uuid] = ver
         if uuid in SEEN:
             continue
         SEEN.add(uuid)
@@ -117,12 +125,41 @@ def install(src_file, order):
     return bps, rps
 
 
+BUMPED = {}
+
+
+def fix_dependencies():
+    """Behavior packs that depend on a resource pack we re-versioned: point them at the new version."""
+    for n in os.listdir(os.path.join(BDS, "behavior_packs")):
+        mp = os.path.join(BDS, "behavior_packs", n, "manifest.json")
+        if not n.startswith("addon_") or not os.path.exists(mp):
+            continue
+        try:
+            mm = loads_manifest(mp)
+        except Exception:
+            continue
+        changed = False
+        for dep in mm.get("dependencies", []):
+            if dep.get("uuid") in BUMPED:
+                dep["version"] = BUMPED[dep["uuid"]]; changed = True
+        if changed:
+            json.dump(mm, open(mp, "w", encoding="utf-8"), indent=1, ensure_ascii=False)
+
+
+def loads_manifest(p):
+    import sys
+    sys.path.insert(0, os.path.join(REPO, "tools", "nini"))
+    from player_patch import loads_lenient
+    return loads_lenient(open(p, encoding="utf-8-sig").read())
+
+
 def patch_player_files(folder, name):
     """If an add-on ships its own player file, put 妮妮's model into it too (otherwise whichever player
     file wins decides whether she shows up)."""
     import sys
     sys.path.insert(0, os.path.join(REPO, "tools", "nini"))
     from player_patch import patch, loads_lenient
+    found = False
     subs = sorted(os.listdir(os.path.join(folder, "subpacks"))) if os.path.isdir(os.path.join(folder, "subpacks")) else []
     if subs:
         report.append(f"  {name!s:.40} has subpacks: {', '.join(subs)[:200]}")
@@ -142,6 +179,8 @@ def patch_player_files(folder, name):
             if note:
                 json.dump(pe, open(p, "w", encoding="utf-8"), indent=1, ensure_ascii=False)
                 report.append(f"  player file in {name!s:.40}: {os.path.relpath(p, folder)} -> 妮妮 model {note}")
+                found = True
+    return found
 
 
 def main():
@@ -163,6 +202,7 @@ def main():
             all_rp += rp
         except Exception as e:
             report.append(f" [{i}] FAILED {url}: {e}")
+    fix_dependencies()
     os.makedirs(WORLD, exist_ok=True)
     json.dump(all_bp + [AIC_BP], open(os.path.join(WORLD, "world_behavior_packs.json"), "w"), indent=1)
     json.dump([AIC_RP] + all_rp, open(os.path.join(WORLD, "world_resource_packs.json"), "w"), indent=1)  # ours on top: our player model wins over add-ons
