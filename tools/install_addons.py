@@ -103,6 +103,8 @@ def install(src_file, order):
         folder = os.path.join(BDS, "resource_packs" if kind == "resource" else "behavior_packs", f"addon_{uuid[:8]}")
         shutil.rmtree(folder, ignore_errors=True)
         shutil.copytree(d, folder)
+        if kind == "resource":
+            patch_player_files(folder, h.get('name', '?'))
         if uuid in SEEN:
             continue
         SEEN.add(uuid)
@@ -113,6 +115,28 @@ def install(src_file, order):
                       f" min_engine={h.get('min_engine_version')} {' '.join(deps)}")
     shutil.rmtree(work, ignore_errors=True)
     return bps, rps
+
+
+def patch_player_files(folder, name):
+    """If an add-on ships its own player file, put 妮妮's model into it too (otherwise whichever player
+    file wins decides whether she shows up)."""
+    import sys
+    sys.path.insert(0, os.path.join(REPO, "tools", "nini"))
+    from player_patch import patch, loads_lenient
+    ent = os.path.join(folder, "entity")
+    for root, _, files in os.walk(ent):
+        for fn in files:
+            if not fn.endswith(".json"):
+                continue
+            p = os.path.join(root, fn)
+            try:
+                pe = loads_lenient(open(p, encoding="utf-8-sig").read())
+                note = patch(pe)
+            except Exception as e:
+                continue
+            if note:
+                json.dump(pe, open(p, "w", encoding="utf-8"), indent=1, ensure_ascii=False)
+                report.append(f"  player file in {name!s:.40}: {os.path.relpath(p, folder)} -> 妮妮 model {note}")
 
 
 def main():

@@ -48,25 +48,7 @@ w('render_controllers/nini.render_controllers.json', {
 
 src = sorted(glob.glob(os.path.join(D, 'ref', 'player.entity.vanilla-*.json')))[-1]
 pe = json.load(open(src, encoding='utf-8'))
-d = pe['minecraft:client_entity']['description']
-d['materials']['nini'] = 'entity_emissive_alpha'   # less alpha in the texture = glows in the dark
-d['textures']['nini'] = 'textures/entity/nini'
-d['geometry']['nini'] = 'geometry.aic.nini'
-d['animations']['nini_coat'] = 'animation.aic.nini.coat'
-d['scripts']['initialize'] += ['v.nini_lift = 0.0;']
-d['scripts']['pre_animation'] += [
-    'v.nini_run = math.clamp(query.modified_move_speed, 0.0, 1.0);',
-    't.air = (!query.is_on_ground && !query.is_in_water && !query.is_gliding && !query.is_riding) ? 14.0 : 0.0;',
-    't.target = query.is_sleeping ? 0.0 : v.nini_run * (query.is_sprinting ? 38.0 : 16.0) + t.air;',
-    'v.nini_lift = v.nini_lift + (t.target - v.nini_lift) * 0.18;',
-    'v.nini_flutter = query.is_sprinting ? v.nini_run : v.nini_run * 0.3;',
-]
-d['scripts']['animate'] = d['scripts']['animate'] + ['nini_coat']
-rc = d['render_controllers']
-n = 0
-for i, e in enumerate(rc):
-    if 'controller.render.player.third_person' in e:
-        rc[i] = {'controller.render.aic_nini': e['controller.render.player.third_person']}; n += 1
-assert n == 1, 'third person controller not found in the vanilla file'
+from player_patch import patch
+assert patch(pe) == 'replaced third-person controller'
 w('entity/player.entity.json', pe)
 print('ok', len(cubes), 'cubes, texture', size, 'rows', used)

@@ -229,7 +229,7 @@ def colour(face, b, x, y, z, inner, hl=False):
     if face in ('east', 'west'): return sample('side', z, y) * f
     if face == 'up':
         return (sample('side', z, y - VOX / 2) * 0.5 + sample('front', x, y - VOX / 2) * 0.5) * 0.78 * f
-    return (sample('front', x, y) * 0.5 + sample('side', z, y) * 0.5) * 0.55 * f
+    return (sample('front', x, y) * 0.5 + sample('side', z, y) * 0.5) * 0.92 * f  # undersides: the game shades them already
 
 def build():
     out = []
@@ -316,7 +316,9 @@ def geometry(cubes, tw, th):
                 if f == 'up': uv[f] = {'uv': [u + w, v + h], 'uv_size': [-w, -h]}
                 elif f == 'down': uv[f] = {'uv': [u + w, v], 'uv_size': [-w, h]}
                 else: uv[f] = {'uv': [u, v], 'uv_size': [w, h]}
-            cs.append({'origin': r3(c['origin']), 'size': r3(c['size']), 'uv': uv})
+            o0 = r3(c['origin']); o1 = r3([a + b for a, b in zip(c['origin'], c['size'])])
+            # size from rounded corners (no hairline gaps between neighbours) + a tiny overlap so no cracks show
+            cs.append({'origin': o0, 'size': [round(b - a, 4) for a, b in zip(o0, o1)], 'inflate': 0.01, 'uv': uv})
         if cs: bb['cubes'] = cs
         bones.append(bb)
     return {'format_version': '1.12.0', 'minecraft:geometry': [{

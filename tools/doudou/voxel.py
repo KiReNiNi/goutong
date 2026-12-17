@@ -322,7 +322,7 @@ def colour(face, b, x, y, z, inner, nbone):
         if (col_of('side', z, y - VOX / 2) - _front_col.get(r, 0)) * S < 1.0:  # ledge on the front: continue the front picture
             return sample('front', x, y - VOX / 2) * 0.97
         return side_sample(z, y - VOX / 2, x) * 0.76
-    return (sample('front', x, y) * 0.5 + side_sample(z, y, x) * 0.5) * 0.6
+    return (sample("front", x, y) * 0.5 + side_sample(z, y, x) * 0.5) * 0.92  # undersides: the game already shades them, so not much darker (looked like cuts from below)
 
 PIVOTS = {
     'waist': [0, row_of(ROW_WAIST) * 0 + (FLOOR - ROW_WAIST) * S, 0],
@@ -375,7 +375,9 @@ def geometry(cubes, tw, th):
                 if f == 'up': uv[f] = {'uv': [u + w, v + h], 'uv_size': [-w, -h]}
                 elif f == 'down': uv[f] = {'uv': [u + w, v], 'uv_size': [-w, h]}
                 else: uv[f] = {'uv': [u, v], 'uv_size': [w, h]}
-            cs.append({'origin': r3(c['origin']), 'size': r3(c['size']), 'uv': uv})
+            o0 = r3(c['origin']); o1 = r3([a + b for a, b in zip(c['origin'], c['size'])])
+            # size from rounded corners (no hairline gaps between neighbours) + a tiny overlap so no cracks show
+            cs.append({'origin': o0, 'size': [round(b - a, 4) for a, b in zip(o0, o1)], 'inflate': 0.01, 'uv': uv})
         if cs: bb['cubes'] = cs
         bones.append(bb)
     return {'format_version': '1.12.0', 'minecraft:geometry': [{
