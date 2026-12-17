@@ -106,6 +106,45 @@ function nextLeg(e, target) {
   return standableNear(e.dimension, p) ?? target;
 }
 
+// ---------- getting unstuck like a player: hop, jump down, pillar up, dig a step ----------
+const BUILD_BLOCKS = ["dirt", "cobblestone", "cobbled_deepslate", "stone", "andesite", "diorite", "granite", "tuff", "netherrack", "sand", "gravel", "oak_planks", "spruce_planks", "birch_planks"].map((n) => "minecraft:" + n);
+// only dig natural ground, never anything someone built (village houses, the player's base)
+const DIGGABLE = new Set(["dirt", "grass_block", "coarse_dirt", "rooted_dirt", "podzol", "mud", "clay", "sand", "red_sand", "gravel", "stone", "deepslate", "granite", "diorite", "andesite", "tuff", "sandstone", "red_sandstone", "terracotta", "snow", "netherrack"].map((n) => "minecraft:" + n));
+function unstick(name, e, target, stuck) {
+  if (stuck < 4 || stuck % 2) return; // ~2 s without moving, then every second
+  const dx = target.x - e.location.x, dz = target.z - e.location.z, h = Math.hypot(dx, dz) || 1;
+  const dy = target.y - e.location.y, ux = dx / h, uz = dz / h;
+  const d = e.dimension, fx = Math.floor(e.location.x), fy = Math.floor(e.location.y), fz = Math.floor(e.location.z);
+  const at = (x, y, z) => safe(() => d.getBlock({ x, y, z })?.typeId);
+  if (dy < -1.5) { // target is below (on a roof / ledge): step off the edge, no fall damage
+    safe(() => e.applyImpulse({ x: ux * 0.6, y: 0.25, z: uz * 0.6 }));
+    return;
+  }
+  if (dy <= 1.5 || stuck < 8) { // same level or first tries: jump forward
+    safe(() => e.applyImpulse({ x: ux * 0.35, y: 0.55, z: uz * 0.35 }));
+    return;
+  }
+  // target is higher (in a pit): pillar up with a block from my bag, like a player
+  const blk = BUILD_BLOCKS.find((id) => countMatching(e, (t) => t === id) > 0);
+  if (blk && PASSABLE(at(fx, fy + 2, fz) ?? "minecraft:air")) {
+    safe(() => e.applyImpulse({ x: 0, y: 0.62, z: 0 }));
+    system.runTimeout(() => {
+      if (!alive(e)) return;
+      if (PASSABLE(at(fx, fy, fz) ?? "x") && takeItem(e, blk, 1)) safe(() => d.setBlockType({ x: fx, y: fy, z: fz }, blk));
+    }, 7);
+    return;
+  }
+  // no blocks: dig a step toward the target and hop up it
+  const sx = fx + Math.round(ux), sz = fz + Math.round(uz);
+  for (const yy of [fy + 1, fy + 2]) {
+    const t = at(sx, yy, sz);
+    if (t && DIGGABLE.has(t)) safe(() => cmd(d, `setblock ${sx} ${yy} ${sz} air destroy`));
+  }
+  const above = at(fx, fy + 2, fz);
+  if (above && DIGGABLE.has(above)) safe(() => cmd(d, `setblock ${fx} ${fy + 2} ${fz} air destroy`));
+  system.runTimeout(() => { if (alive(e)) safe(() => e.applyImpulse({ x: ux * 0.3, y: 0.55, z: uz * 0.3 })); }, 4);
+}
+
 // ---------- commands from the AI ----------
 const handlers = {
   spawn(c) {
@@ -125,7 +164,8 @@ const handlers = {
     applySkin(e);
     bots.set(c.bot, { id: e.id, mode: where.startsWith("next to") ? "follow" : "idle", followName: where.startsWith("next to") ? where.slice(8) : undefined });
     world.sendMessage(`§d${c.bot}§r joined the world`);
-    return [true, `Spawned ${c.bot} ${where}`, { location: round(loc) }];
+    const back = safe(() => restoreBag(c.bot, e)) ?? 0;
+    return [true, `Spawned ${c.bot} ${where}${back ? ` (got back ${back} items kept from last death)` : ""}`, { location: round(loc), inventory: inventorySummary(e) }];
   },
   say(c) {
     world.sendMessage(`<§d${c.bot}§r> ${String(c.args.text).slice(0, 300)}`);
@@ -811,7 +851,7 @@ function lifeTick() {
     b.followName = p.name;
     const far = Math.hypot(e.location.x - p.location.x, e.location.z - p.location.z);
     // too far from the player: drop the job and walk back
-    if (far > LEASH || (b.mode === "follow" && far > COME_BACK)) { b.job = null; b.mode = "follow"; continue; }
+    if (far > LEASH || (b.mode === "follow" && far > COME_BACK)) { b.job = null; b.mode = "follow"; b.stuck = 0; continue; }
     b.mode = "life";
     if (system.currentTick % 40 < 20) { const c = chores(name, e); if (c && system.currentTick - (b.lastSay ?? -9999) > 20 * 30) { say(name, c); b.lastSay = system.currentTick; } }
     if (system.currentTick % 60 < 20) collectItems(name);
@@ -843,7 +883,8 @@ function tickBots() {
         b.lastPos = { ...e.location };
         const w = entityById(b.waypointId);
         if (w && Math.hypot(e.location.x - w.location.x, e.location.z - w.location.z) <= 4) setWaypoint(name, nextLeg(e, b.target));
-        if (b.stuck >= 10) { // ~5 s without moving
+        if (b.stuck < 30) unstick(name, e, b.target, b.stuck);
+        if (b.stuck >= 30) { // ~15 s without moving, even after jumping/climbing
           clearWaypoint(name); b.mode = "idle";
           const close = Math.hypot(e.location.x - b.target.x, e.location.z - b.target.z) <= 4;
           if (b.task) { result(b.task, close, close ? `${name} arrived (as close as it could get)` : `${name} got stuck and can't reach ${round(b.target).x} ${round(b.target).y} ${round(b.target).z}`, { location: round(e.location) }); b.task = undefined; }
@@ -854,7 +895,13 @@ function tickBots() {
       const p = playerByName(b.followName);
       if (!p) { clearWaypoint(name); continue; } // player offline: wait here and resume when they come back
       // far away: walk there in legs (mobs only path-find ~16 blocks at a time), like go_to
-      if (dist(e.location, p.location) > 4) setWaypoint(name, nextLeg(e, p.location)); else clearWaypoint(name);
+      if (dist(e.location, p.location) > 4) {
+        setWaypoint(name, nextLeg(e, p.location));
+        b.stuck = dist(e.location, b.lastPos ?? e.location) < 0.3 ? (b.stuck ?? 0) + 1 : 0;
+        b.lastPos = { ...e.location };
+        unstick(name, e, p.location, b.stuck);
+        if (b.stuck === 40) event("stuck", name, `${name} can't get to ${p.name} (stuck ~20 s)`);
+      } else { clearWaypoint(name); b.stuck = 0; }
     } else if (b.mode === "attack") {
       const t = entityById(b.targetId);
       if (!t) {
@@ -891,6 +938,7 @@ function instincts() {
     const e = botEntity(name);
     if (!e) continue;
     const hp = safe(() => e.getComponent("minecraft:health").currentValue) ?? 40;
+    if (hp > 0) rememberBag(name, e);
     // low health: stop fighting, run to the player, heal up
     if (hp < LOW_HP && !b.retreating) {
       b.retreating = true; b.auto = false; b.targetId = undefined;
@@ -965,6 +1013,46 @@ function quickChatCommand(player, msg) {
       if (m) startAutoAttack(name, b, m, `${player.name} told me to`); else world.sendMessage(`<§d${name}§r> 附近没看到怪物。`);
     }
   }
+}
+
+// ---------- keep inventory: a companion's things survive its death, like the player's ----------
+function bagList(e) {
+  const inv = container(e), out = [];
+  if (!inv) return out;
+  for (let i = 0; i < inv.size; i++) { const s = inv.getItem(i); if (s) out.push([s.typeId, s.amount]); }
+  return out;
+}
+function rememberBag(name, e) {
+  const b = bots.get(name);
+  if (b) b.keep = { items: bagList(e), equip: getEquip(e) };
+}
+safe(() => world.afterEvents.entityDie.subscribe((ev) => {
+  const e = ev.deadEntity;
+  if (e?.typeId !== "aic:companion") return;
+  const name = safe(() => e.nameTag), b = bots.get(name);
+  if (!b?.keep) return;
+  const loc = safe(() => ({ ...e.location })), d = safe(() => e.dimension);
+  safe(() => world.setDynamicProperty(`aic_keep_${name}`, JSON.stringify(b.keep)));
+  event("died", name, `${name} died (things kept, they come back on respawn)`);
+  // pick up its own drops so nothing is left lying around twice
+  if (loc && d) system.runTimeout(() => {
+    const want = {};
+    for (const [id, n] of b.keep.items) want[id] = (want[id] ?? 0) + n;
+    for (const it of safe(() => d.getEntities({ location: loc, maxDistance: 4, type: "minecraft:item" })) ?? []) {
+      const st = safe(() => it.getComponent("minecraft:item")?.itemStack);
+      if (st && (want[st.typeId] ?? 0) >= st.amount) { want[st.typeId] -= st.amount; safe(() => it.remove()); }
+    }
+  }, 3);
+}));
+function restoreBag(name, e) {
+  const raw = safe(() => world.getDynamicProperty(`aic_keep_${name}`));
+  if (!raw) return 0;
+  let k; try { k = JSON.parse(raw); } catch { return 0; }
+  let n = 0;
+  for (const [id, amt] of k.items ?? []) { if (safe(() => giveItem(e, id, amt)) !== null) n += amt; }
+  if (k.equip) setEquip(e, k.equip);
+  safe(() => world.setDynamicProperty(`aic_keep_${name}`, undefined));
+  return n;
 }
 
 function snapshot() {
