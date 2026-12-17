@@ -103,9 +103,13 @@ def install(src_file, order):
         folder = os.path.join(BDS, "resource_packs" if kind == "resource" else "behavior_packs", f"addon_{uuid[:8]}")
         shutil.rmtree(folder, ignore_errors=True)
         shutil.copytree(d, folder)
-        if kind == "resource" and patch_player_files(folder, h.get('name', '?')) and isinstance(ver, list):
+        if kind == "resource" and patch_player_files(folder, h.get('name', '?')):
             # changed files: give it a new version so phones download it again instead of using their old copy
-            ver = list(ver[:2]) + [int(ver[2]) + 100]
+            if isinstance(ver, list):
+                ver = list(ver[:2]) + [int(ver[2]) + 100]
+            else:  # newer manifests write "1.1.0"
+                parts = (str(ver).split("-")[0].split(".") + ["0", "0", "0"])[:3]
+                ver = f"{parts[0]}.{parts[1]}.{int(parts[2]) + 100}"
             mp = os.path.join(folder, "manifest.json")
             mm = load_manifest(mp) if os.path.exists(mp) else m
             mm["header"]["version"] = ver
