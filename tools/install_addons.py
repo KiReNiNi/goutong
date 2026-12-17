@@ -123,8 +123,12 @@ def patch_player_files(folder, name):
     import sys
     sys.path.insert(0, os.path.join(REPO, "tools", "nini"))
     from player_patch import patch, loads_lenient
-    ent = os.path.join(folder, "entity")
-    for root, _, files in os.walk(ent):
+    subs = sorted(os.listdir(os.path.join(folder, "subpacks"))) if os.path.isdir(os.path.join(folder, "subpacks")) else []
+    if subs:
+        report.append(f"  {name!s:.40} has subpacks: {', '.join(subs)[:200]}")
+    for root, _, files in os.walk(folder):
+        if "entity" not in root.replace("\\", "/").split("/"):
+            continue
         for fn in files:
             if not fn.endswith(".json"):
                 continue
@@ -133,6 +137,7 @@ def patch_player_files(folder, name):
                 pe = loads_lenient(open(p, encoding="utf-8-sig").read())
                 note = patch(pe)
             except Exception as e:
+                if "player" in fn: report.append(f"  ! could not read {os.path.relpath(p, folder)}: {e}")
                 continue
             if note:
                 json.dump(pe, open(p, "w", encoding="utf-8"), indent=1, ensure_ascii=False)
