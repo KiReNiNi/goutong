@@ -912,9 +912,54 @@ function tickBots() {
         system.runTimeout(() => collectItems(name), 10);
         continue;
       }
-      if (dist(e.location, t.location) > 2.5) setWaypoint(name, t.location);
-      else { clearWaypoint(name); safe(() => t.applyDamage(attackDamage(e), { cause: "entityAttack", damagingEntity: e })); }
+      fight(name, b, e, t);
     }
+  }
+}
+
+// ---------- fighting like a player: hit and step back, kite creepers, zig-zag toward archers ----------
+const RANGED = new Set(["skeleton", "stray", "bogged", "pillager", "witch", "blaze", "piglin"].map((n) => "minecraft:" + n));
+function awayFrom(e, from, n) {
+  const dx = e.location.x - from.x, dz = e.location.z - from.z, h = Math.hypot(dx, dz) || 1;
+  const p = { x: e.location.x + (dx / h) * n, y: e.location.y, z: e.location.z + (dz / h) * n };
+  return standableNear(e.dimension, p) ?? p;
+}
+function hit(e, t) {
+  safe(() => t.applyDamage(attackDamage(e), { cause: "entityAttack", damagingEntity: e }));
+  const dx = t.location.x - e.location.x, dz = t.location.z - e.location.z, h = Math.hypot(dx, dz) || 1;
+  safe(() => t.applyImpulse({ x: (dx / h) * 0.45, y: 0.2, z: (dz / h) * 0.45 })); // knockback
+}
+function stepBack(e, t, power) {
+  const dx = e.location.x - t.location.x, dz = e.location.z - t.location.z, h = Math.hypot(dx, dz) || 1;
+  safe(() => e.applyImpulse({ x: (dx / h) * power, y: 0.15, z: (dz / h) * power }));
+}
+function fight(name, b, e, t) {
+  const now = system.currentTick, d = dist(e.location, t.location);
+  const hp = safe(() => e.getComponent("minecraft:health").currentValue) ?? 40;
+  if (b.backoffUntil && now < b.backoffUntil) { setWaypoint(name, awayFrom(e, t.location, 6)); return; }
+  if (t.typeId === "minecraft:creeper") {
+    // poke it once, jump away before it blows, come back when it calms down
+    if (d <= 3.2) {
+      if (now - (b.lastHit ?? -99) >= 20) { hit(e, t); b.lastHit = now; }
+      stepBack(e, t, 0.8);
+      b.backoffUntil = now + 30;
+      setWaypoint(name, awayFrom(e, t.location, 6));
+    } else setWaypoint(name, t.location);
+    return;
+  }
+  if (RANGED.has(t.typeId) && d > 3) {
+    // don't walk in a straight line into arrows: zig-zag in
+    const dx = t.location.x - e.location.x, dz = t.location.z - e.location.z, h = Math.hypot(dx, dz) || 1;
+    const side = Math.floor(now / 20) % 2 ? 1 : -1, off = Math.min(3, d / 3);
+    setWaypoint(name, { x: t.location.x - (dz / h) * off * side, y: t.location.y, z: t.location.z + (dx / h) * off * side });
+    return;
+  }
+  if (d > 2.5) { setWaypoint(name, t.location); return; }
+  clearWaypoint(name);
+  if (now - (b.lastHit ?? -99) >= 10) {
+    hit(e, t); b.lastHit = now;
+    // melee mobs: hit, then step back so they can't hit back right away
+    if (!RANGED.has(t.typeId)) { stepBack(e, t, hp < 24 ? 0.6 : 0.4); b.backoffUntil = now + 10; }
   }
 }
 
