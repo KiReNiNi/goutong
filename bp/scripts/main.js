@@ -59,6 +59,7 @@ function setWaypoint(name, loc) {
   const b = bots.get(name);
   const e = botEntity(name);
   if (!b || !e) return false;
+  b.goal = { ...loc };
   let w = entityById(b.waypointId);
   if (!w) {
     // No invisibility effect: mobs ignore invisible targets. The resource pack gives it an empty model instead.
@@ -73,6 +74,7 @@ function setWaypoint(name, loc) {
 function clearWaypoint(name) {
   const b = bots.get(name);
   if (!b) return;
+  b.goal = undefined;
   const w = entityById(b.waypointId);
   if (w) safe(() => w.remove());
   b.waypointId = undefined;
@@ -111,7 +113,7 @@ const BUILD_BLOCKS = ["dirt", "cobblestone", "cobbled_deepslate", "stone", "ande
 // only dig natural ground, never anything someone built (village houses, the player's base)
 const DIGGABLE = new Set(["dirt", "grass_block", "coarse_dirt", "rooted_dirt", "podzol", "mud", "clay", "sand", "red_sand", "gravel", "stone", "deepslate", "granite", "diorite", "andesite", "tuff", "sandstone", "red_sandstone", "terracotta", "snow", "netherrack"].map((n) => "minecraft:" + n));
 function unstick(name, e, target, stuck) {
-  if (stuck < 4 || stuck % 2) return; // ~2 s without moving, then every second
+  if (isWet(e) || stuck < 4 || stuck % 2) return; // ~2 s without moving, then every second
   const dx = target.x - e.location.x, dz = target.z - e.location.z, h = Math.hypot(dx, dz) || 1;
   const dy = target.y - e.location.y, ux = dx / h, uz = dz / h;
   const d = e.dimension, fx = Math.floor(e.location.x), fy = Math.floor(e.location.y), fz = Math.floor(e.location.z);
@@ -174,8 +176,16 @@ const handlers = {
   go_to(c) {
     const b = bots.get(c.bot);
     const e = botEntity(c.bot);
-    const spot = standableNear(e.dimension, c.args);
-    if (!spot) return [false, `No dry place to stand near ${c.args.x} ${c.args.z} (water, lava, or not loaded)`];
+    const boat = ridingBoat(e);
+    if (boat) { // row there
+      if (!isDriver(e, boat)) return [false, "I'm a passenger in this boat; whoever got in first steers"];
+      b.auto = false; b.mode = "goto"; b.target = { x: c.args.x + 0.5, y: e.location.y, z: c.args.z + 0.5 }; b.task = c.id; b.sailStuck = 0;
+      return null;
+    }
+    const { x, z } = c.args, y = c.args.y ?? e.location.y;
+    let spot = waterAt(e.dimension, { x, y, z }) ? { x: x + 0.5, y, z: z + 0.5 } : standableNear(e.dimension, { x, y, z });
+    if (!spot) { const top = waterSurface(e.dimension, { x, y, z }); if (top !== undefined) spot = { x: x + 0.5, y: top, z: z + 0.5 }; }
+    if (!spot) return [false, `Can't see a place to stand or swim near ${x} ${z} (lava, or not loaded because it is too far from the player). Go in shorter steps.`];
     b.auto = false; b.mode = "goto"; b.target = spot; b.task = c.id; b.stuck = 0; b.lastPos = { ...e.location };
     setWaypoint(c.bot, nextLeg(e, spot));
     return null; // finishes later when it arrives
@@ -184,15 +194,39 @@ const handlers = {
     const p = playerByName(c.args.player);
     if (!p) return [false, "That player is not online"];
     const b = bots.get(c.bot);
-    b.mode = "follow"; b.followName = p.name; b.task = undefined;
+    b.mode = "follow"; b.followName = p.name; b.task = undefined; b.anchor = false;
     return [true, `${c.bot} is now following ${p.name}`];
   },
   stop(c) {
     const b = bots.get(c.bot);
+    b.sail = undefined; b.boardUntil = 0; b.anchor = !!ridingBoat(botEntity(c.bot));
     if (b.task) result(b.task, false, "Cancelled by stop");
     b.mode = "idle"; b.task = undefined; b.targetId = undefined;
     clearWaypoint(c.bot);
     return [true, `${c.bot} stopped`];
+  },
+  boat(c) {
+    const b = bots.get(c.bot), e = botEntity(c.bot);
+    if (c.args.action === "leave") {
+      if (!leaveBoat(c.bot, b, e)) return [false, "I'm not in a boat"];
+      b.boardUntil = 0; b.noBoatUntil = system.currentTick + 20 * 60;
+      return [true, "Got out of the boat"];
+    }
+    if (ridingBoat(e)) return [true, "Already in a boat"];
+    b.noBoatUntil = 0; b.boardUntil = system.currentTick + 20 * 30;
+    const theirs = ridingBoat(playerByName(b.followName));
+    if (!boardStep(c.bot, b, e, theirs) && !ridingBoat(e)) { b.boardUntil = 0; return [false, "No boat: none empty within 12 blocks, no free seat with the player, none in my bag (or no water close by), and not enough planks (5 of one wood) to make one"]; }
+    return [true, ridingBoat(e) ? "In the boat" : "On my way to the boat"];
+  },
+  pick_up(c) {
+    const b = bots.get(c.bot), e = botEntity(c.bot);
+    const type = c.args.item ? (c.args.item.includes(":") ? c.args.item : "minecraft:" + c.args.item) : undefined;
+    const seen = droppedItems(e.dimension, e.location, FETCH_LOOK).filter((i) => !type || itemStackOf(i).typeId === type);
+    if (!seen.length) return [false, `No dropped ${type ?? "items"} within ${FETCH_LOOK} blocks`];
+    if (ridingBoat(e)) { leaveBoat(c.bot, b, e); b.noBoatUntil = system.currentTick + 20 * 40; }
+    if (b.task) result(b.task, false, "Cancelled: picking things up instead");
+    b.badItems = new Set(); startFetch(b, type); b.task = c.id;
+    return null;
   },
   mine_block(c) {
     const e = botEntity(c.bot);
@@ -499,8 +533,14 @@ function craftOnce(e, name) {
     giveItem(e, `minecraft:${w}_planks`, 4);
     return [true, `minecraft:${w}_planks`, 4];
   }
+  if (want === "boat" || want.endsWith("_boat")) { // 5 planks of the same wood
+    const w = WOODS.find((x) => x !== "crimson" && x !== "warped" && (want === "boat" || want === x + "_boat") && countMatching(e, eq(x + "_planks")) >= 5);
+    if (!w) return [false, "a boat needs 5 planks of the same wood"];
+    takeMatching(e, eq(w + "_planks"), 5); giveItem(e, `minecraft:${w}_boat`, 1);
+    return [true, `minecraft:${w}_boat`, 1];
+  }
   let r = RECIPES[want], out = "minecraft:" + want;
-  if (!r) return [false, `I don't know how to make ${want}. I can make: planks, ${Object.keys(RECIPES).join(", ")}`];
+  if (!r) return [false, `I don't know how to make ${want}. I can make: planks, boat, ${Object.keys(RECIPES).join(", ")}`];
   for (const [pred, n] of r.needs) if (countMatching(e, pred) < n) return [false, `not enough materials for ${want}`];
   const used = {};
   for (const [pred, n] of r.needs) Object.assign(used, takeMatching(e, pred, n));
@@ -664,8 +704,9 @@ function collectItems(name) {
   for (const it of e.dimension.getEntities({ location: e.location, maxDistance: 6, type: "minecraft:item" })) {
     const stack = it.getComponent("minecraft:item")?.itemStack;
     if (!stack) continue;
-    const left = container(e)?.addItem(stack);
+    const left = container(e)?.addItem(stack), loc = { ...it.location };
     if (!left) safe(() => it.remove());
+    else if (left.amount < stack.amount) { safe(() => it.remove()); safe(() => e.dimension.spawnItem(left, loc)); }
   }
 }
 function inventorySummary(e) {
@@ -846,6 +887,9 @@ function lifeTick() {
     if (b.mode === "goto" || b.mode === "attack" || b.task) continue;
     if (b.followUntil && system.currentTick < b.followUntil) continue; // told to come along for a while
     if (b.aiHoldUntil && system.currentTick < b.aiHoldUntil) continue; // the AI is giving orders right now
+    if (b.boarding || ridingBoat(e)) { b.job = null; if (!b.anchor) b.mode = "follow"; continue; } // no chores on the water; told to stop = wait in the boat
+    b.anchor = false;
+    if (b.mode === "fetch") continue;
     const p = playerByName(b.followName) ?? world.getAllPlayers()[0];
     if (!p) continue;
     b.followName = p.name;
@@ -855,6 +899,10 @@ function lifeTick() {
     b.mode = "life";
     if (system.currentTick % 40 < 20) { const c = chores(name, e); if (c && system.currentTick - (b.lastSay ?? -9999) > 20 * 30) { say(name, c); b.lastSay = system.currentTick; } }
     if (system.currentTick % 60 < 20) collectItems(name);
+    if (!b.job && !b.retreating) { // something dropped further off (a shark's loot sinking...): go and get it
+      const it = nextItem(b, e, 16);
+      if (it && dist(it.location, p.location) <= LEASH && dist(it.location, e.location) > 5) { startFetch(b); continue; }
+    }
     if (!b.job && system.currentTick - (b.lastChoose ?? -9999) >= 60) {
       b.lastChoose = system.currentTick;
       const j = chooseJob(name, b, e, p);
@@ -869,11 +917,266 @@ function lifeTick() {
   }
 }
 
+// ---------- boats: get in when the player does, row after them, get out when they go ashore ----------
+const BOAT_REACH = 3.5, BOAT_LOOK = 12, BOAT_SPEED = 0.42; // blocks per tick, a little faster than a player rows
+const isBoat = (e) => !!e && /(^|:)([a-z_]*_)?(boat|raft)$/.test(e.typeId);
+const isBoatItem = (id) => /^minecraft:[a-z_]+_boat$/.test(id) && !id.includes("chest");
+const rideable = (boat) => safe(() => boat.getComponent("minecraft:rideable"));
+const ridersOf = (boat) => safe(() => rideable(boat)?.getRiders()) ?? [];
+function ridingBoat(e) { const v = safe(() => e?.getComponent("minecraft:riding")?.entityRidingOn); return isBoat(v) && alive(v) ? v : undefined; }
+function isDriver(e, boat) { return ridersOf(boat)[0]?.id === e.id; }
+function freeSeat(boat) { return ridersOf(boat).length < (rideable(boat)?.seatCount ?? 2); }
+function emptyBoatNear(e) {
+  const list = (safe(() => e.dimension.getEntities({ location: e.location, maxDistance: BOAT_LOOK })) ?? []).filter((x) => isBoat(x) && !ridersOf(x).length);
+  list.sort((a, c) => dist(a.location, e.location) - dist(c.location, e.location));
+  return list[0];
+}
+function mount(name, b, e, boat) {
+  clearWaypoint(name);
+  const ok = safe(() => rideable(boat)?.addRider(e));
+  if (!ok && !ridingBoat(e)) return false;
+  if (b.mode === "attack" && b.auto) { b.mode = "follow"; b.targetId = undefined; b.auto = false; }
+  b.job = null; b.boarding = false; b.boardUntil = 0; b.sail = undefined; b.sailStuck = 0; b.nudge = false; b.trip = false;
+  return true;
+}
+function leaveBoat(name, b, e) {
+  const boat = ridingBoat(e);
+  b.sail = undefined; b.trip = false;
+  if (!boat) return false;
+  safe(() => rideable(boat).ejectRider(e));
+  // take my own boat along, like a player would; leave other people's boats alone
+  if (b.myBoat?.id === boat.id && !ridersOf(boat).some((r) => r.id !== e.id)) { safe(() => boat.remove()); giveItem(e, b.myBoat.item, 1); }
+  b.myBoat = undefined;
+  return true;
+}
+// put a boat from the bag on open water close by
+function launchBoat(b, e) {
+  let item;
+  for (const id of Object.keys(inventorySummary(e))) if (isBoatItem(id)) { item = id; break; }
+  if (!item) return undefined;
+  const d = e.dimension;
+  const w = scanFor(e, 4, -2, 1, (t, q) => t === "minecraft:water" && blockAt(d, { ...q, y: q.y + 1 }) === "minecraft:air");
+  if (!w) return undefined;
+  const boat = safe(() => d.spawnEntity("minecraft:boat", { x: w.x + 0.5, y: w.y + 0.9, z: w.z + 0.5 }));
+  if (!boat) return undefined;
+  takeItem(e, item, 1);
+  b.myBoat = { id: boat.id, item };
+  return boat;
+}
+// one step towards sitting in a boat; false = there is no boat to be had
+function boardStep(name, b, e, theirs) {
+  let boat = emptyBoatNear(e) ?? launchBoat(b, e);
+  if (!boat && theirs && freeSeat(theirs)) boat = theirs;
+  if (!boat && craftOnce(e, "boat")[0]) boat = launchBoat(b, e);
+  if (!boat) return false;
+  if (dist(e.location, boat.location) <= BOAT_REACH) return mount(name, b, e, boat);
+  setWaypoint(name, boat.location);
+  b.stuck = dist(e.location, b.lastPos ?? e.location) < 0.3 ? (b.stuck ?? 0) + 1 : 0;
+  b.lastPos = { ...e.location };
+  if (b.stuck < 30) unstick(name, e, boat.location, b.stuck);
+  return true;
+}
+// Runs before the normal walking code. true = boats are taking care of this companion right now.
+function boatTick(name, b, e) {
+  const now = system.currentTick;
+  const p = playerByName(b.followName) ?? world.getAllPlayers()[0];
+  const mine = ridingBoat(e), theirs = p && ridingBoat(p);
+  if (!mine) {
+    b.sail = undefined;
+    const told = now < (b.boardUntil ?? 0);
+    const along = theirs && b.life !== false && now >= (b.noBoatUntil ?? 0) && (b.mode === "follow" || b.mode === "life" || (b.mode === "attack" && b.auto));
+    b.boarding = (told || along) && boardStep(name, b, e, theirs);
+    return b.boarding || !!ridingBoat(e);
+  }
+  b.boarding = false;
+  if (b.waypointId) clearWaypoint(name);
+  const driver = isDriver(e, mine);
+  if (theirs) { b.trip = true; b.playerBoatAt = now; }
+  const strike = (t) => { if (now - (b.lastHit ?? -99) >= 10) { hit(e, t); b.lastHit = now; } };
+
+  if (b.mode === "attack" && b.auto) { b.mode = "follow"; b.targetId = undefined; b.auto = false; }
+  if (b.mode === "attack") { // the AI picked a target: row up to it and hit it from the boat
+    const t = entityById(b.targetId);
+    if (!t || now - (b.boatFightAt ??= now) > 20 * 60) {
+      if (b.task) { result(b.task, !t, t ? "Couldn't catch it from the boat" : "Target defeated or gone"); b.task = undefined; }
+      b.mode = "follow"; b.targetId = undefined; b.sail = undefined; b.boatFightAt = undefined;
+      return true;
+    }
+    if (dist(e.location, t.location) <= 4.5) strike(t);
+    b.sail = driver && Math.hypot(e.location.x - t.location.x, e.location.z - t.location.z) > 2 ? { ...t.location } : undefined;
+    return true;
+  }
+  b.boatFightAt = undefined;
+  const m = nearestHostile(e.dimension, e.location, 4);
+  if (m) strike(m);
+
+  if (b.mode === "goto") {
+    const h = Math.hypot(e.location.x - b.target.x, e.location.z - b.target.z), stuck = (b.sailStuck ?? 0) >= 15;
+    if (h > 4 && !stuck) { b.sail = { ...b.target }; return true; }
+    const ok = h <= 6;
+    if (b.task) { result(b.task, ok, ok ? `${name} arrived by boat` : `${name}'s boat can't get closer to ${round(b.target).x} ${round(b.target).z} (land in the way?)`, { location: round(e.location) }); b.task = undefined; }
+    b.mode = "idle"; b.sail = undefined; b.sailStuck = 0;
+    return true;
+  }
+  if (!p || b.mode === "idle") { b.sail = undefined; return true; }
+  if (theirs && theirs.id === mine.id) { b.sail = undefined; return true; }
+  const far = Math.hypot(e.location.x - p.location.x, e.location.z - p.location.z);
+  const ashore = !theirs && !safe(() => p.isInWater);
+  if (ashore) {
+    const done = b.trip && now - (b.playerBoatAt ?? 0) > 60; // the trip is over (not just switching boats)
+    if ((done && (far <= 6 || (b.sailStuck ?? 0) >= 4)) || (!b.trip && far > 16)) { leaveBoat(name, b, e); b.mode = "follow"; b.stuck = 0; return true; }
+    b.sail = driver && done ? { ...p.location } : undefined;
+    return true;
+  }
+  b.sail = driver && far > 5 ? { ...p.location } : undefined;
+  return true;
+}
+const WATERY = (t) => t === "minecraft:water" || t === "minecraft:flowing_water" || t === "minecraft:kelp" || t === "minecraft:seagrass" || t === "minecraft:bubble_column";
+function sailable(d, x, y, z) {
+  const fx = Math.floor(x), fy = Math.floor(y), fz = Math.floor(z);
+  const here = blockAt(d, { x: fx, y: fy, z: fz }), over = blockAt(d, { x: fx, y: fy + 1, z: fz });
+  if (!here || !(PASSABLE(over) || WATERY(over))) return false;
+  return WATERY(here) || (PASSABLE(here) && WATERY(blockAt(d, { x: fx, y: fy - 1, z: fz })));
+}
+// rowing, a few times a second: steer around land, push the boat along
+const TURNS = [0, 0.4, 0.8, 1.2, 1.6, 2, 2.4, -0.4, -0.8, -1.2, -1.6, -2, -2.4]; // keep to one side of an island, turn back only when that side is closed
+function row() {
+  for (const [name, b] of bots) {
+    if (!b.sail) continue;
+    const e = botEntity(name), boat = e && ridingBoat(e);
+    if (!boat || !isDriver(e, boat)) { b.sail = undefined; continue; }
+    const now = system.currentTick, at = boat.location, d = boat.dimension;
+    const dx = b.sail.x - at.x, dz = b.sail.z - at.z, h = Math.hypot(dx, dz);
+    if (h < 1) continue;
+    const want = Math.atan2(dz, dx), side = b.steerSide ?? 1;
+    let a;
+    for (const t of TURNS) {
+      const c = want + t * side;
+      if ([1.2, 2.4].every((r) => sailable(d, at.x + Math.cos(c) * r, at.y, at.z + Math.sin(c) * r))) { a = c; if (t) b.steerSide = t > 0 ? side : -side; break; }
+    }
+    // moving at all? (checked once a second)
+    if (now - (b.sailCheck ?? 0) >= 20) {
+      const moved = b.sailPos ? Math.hypot(at.x - b.sailPos.x, at.z - b.sailPos.z) : 9;
+      b.sailStuck = moved < 0.4 ? (b.sailStuck ?? 0) + 1 : 0;
+      b.sailCheck = now; b.sailPos = { x: at.x, z: at.z };
+      if (b.sailStuck >= 2 && a !== undefined) b.nudge = true; // pushing doesn't move this boat: carry it along in small steps instead
+      if (b.sailStuck === 12) event("stuck", name, `${name}'s boat can't get any further`);
+    }
+    if (a === undefined) continue;
+    const speed = Math.min(BOAT_SPEED, h * 0.08), ux = Math.cos(a), uz = Math.sin(a);
+    safe(() => boat.setRotation({ x: 0, y: (Math.atan2(-ux, uz) * 180) / Math.PI + 90 })); // a boat's front is on its side
+    if (b.nudge) {
+      safe(() => boat.teleport({ x: at.x + ux * speed * 2, y: at.y, z: at.z + uz * speed * 2 }));
+      if (!ridingBoat(e)) safe(() => rideable(boat).addRider(e));
+      continue;
+    }
+    const v = safe(() => boat.getVelocity()) ?? { x: 0, z: 0 };
+    let ix = ux * speed - v.x, iz = uz * speed - v.z;
+    const k = Math.hypot(ix, iz); if (k > 0.2) { ix *= 0.2 / k; iz *= 0.2 / k; }
+    safe(() => boat.applyImpulse({ x: ix, y: 0, z: iz }));
+  }
+}
+
+// ---------- swimming: the walking AI is lost in water, so push the body along, dive and come up for air ----------
+const SWIM_SPEED = 0.26, HOLD_BREATH = 20 * 9;
+const isWet = (e) => !!safe(() => e.isInWater);
+const waterAt = (d, p) => WATERY(blockAt(d, { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) }));
+const submerged = (d, p) => waterAt(d, p) && waterAt(d, { ...p, y: p.y + 1.6 }); // whole body under water
+function waterSurface(d, { x, y, z }) { // top water block of this column, nearest to y
+  for (let off = 0; off <= 24; off++) for (const yy of off ? [y + off, y - off] : [y])
+    if (waterAt(d, { x, y: yy, z }) && !waterAt(d, { x, y: yy + 1, z })) return Math.floor(yy);
+  return undefined;
+}
+function swimGoal(b) { // the real destination, not the next walking leg
+  if (b.boarding) return b.goal;
+  if (b.mode === "attack") return safe(() => entityById(b.targetId)?.location) ?? b.goal;
+  if (!b.goal) return undefined;
+  if (b.mode === "follow") return safe(() => playerByName(b.followName)?.location) ?? b.goal;
+  if (b.mode === "goto") return b.target;
+  if (b.mode === "fetch") return safe(() => entityById(b.fetchId)?.location) ?? b.goal;
+  return b.goal;
+}
+function swim() {
+  const now = system.currentTick;
+  for (const [name, b] of bots) {
+    const e = botEntity(name);
+    if (!e || ridingBoat(e) || !isWet(e)) { b.airAt = now; b.surfacing = false; continue; }
+    const at = e.location, d = e.dimension;
+    if (!waterAt(d, { ...at, y: at.y + 1.6 })) { b.airAt = now; b.surfacing = false; }
+    else if (now - (b.airAt ?? now) > HOLD_BREATH) b.surfacing = true;
+    const g = swimGoal(b), v = safe(() => e.getVelocity()) ?? { x: 0, y: 0, z: 0 };
+    if (!g) { if (b.surfacing) safe(() => e.applyImpulse({ x: 0, y: 0.2 - v.y, z: 0 })); continue; }
+    const dx = g.x - at.x, dz = g.z - at.z, dy = g.y - at.y, h = Math.hypot(dx, dz);
+    // not getting anywhere (coral, a ledge): rise and go round
+    if (now - (b.swimCheck ?? 0) >= 20) {
+      const moved = b.swimPos ? dist(at, b.swimPos) : 9;
+      if (moved < 0.5 && Math.hypot(h, dy) > 2) { b.swimAround = now + 20; b.swimSide = -(b.swimSide ?? 1); }
+      b.swimCheck = now; b.swimPos = { ...at };
+    }
+    const around = now < (b.swimAround ?? 0);
+    const a = Math.atan2(dz, dx) + (around ? 0.9 * (b.swimSide ?? 1) : 0);
+    const flat = h < 0.6 ? 0 : SWIM_SPEED * Math.min(1, h / 2);
+    let up;
+    if (b.surfacing || around) up = 0.22;
+    else if (submerged(d, g)) up = Math.max(-0.22, Math.min(0.22, dy * 0.15)); // it is down there: dive
+    else up = waterAt(d, { ...at, y: at.y + 1.2 }) ? 0.18 : 0; // swim on the surface
+    // a bank right in front: jump out of the water
+    const f = { x: at.x + Math.cos(a) * 0.9, y: at.y, z: at.z + Math.sin(a) * 0.9 };
+    const front = blockAt(d, { x: Math.floor(f.x), y: Math.floor(f.y), z: Math.floor(f.z) });
+    if (flat && !submerged(d, g) && front && !WATERY(front) && !PASSABLE(front) && !waterAt(d, { ...at, y: at.y + 1.2 })) up = 0.42;
+    let ix = Math.cos(a) * flat - v.x, iz = Math.sin(a) * flat - v.z, iy = up - v.y;
+    if (up === 0 && v.y >= -0.05) iy = 0; // floating is taken care of by the game
+    safe(() => e.applyImpulse({ x: ix, y: iy, z: iz }));
+  }
+}
+
+// ---------- picking things up: walk, swim or dive to dropped items ----------
+const FETCH_LOOK = 24;
+const itemStackOf = (it) => safe(() => it.getComponent("minecraft:item")?.itemStack);
+function droppedItems(d, loc, r) {
+  const list = safe(() => d.getEntities({ location: loc, maxDistance: r, type: "minecraft:item" })) ?? [];
+  return list.filter((i) => itemStackOf(i)).sort((a, c) => dist(a.location, loc) - dist(c.location, loc));
+}
+function hasRoom(e, st) { const inv = container(e); for (let i = 0; i < inv.size; i++) { const s = inv.getItem(i); if (!s || (s.typeId === st.typeId && s.amount < 64)) return true; } return false; }
+function nextItem(b, e, r) {
+  return droppedItems(e.dimension, e.location, r).find((i) => { const st = itemStackOf(i); return !b.badItems?.has(i.id) && (!b.fetchType || st.typeId === b.fetchType) && hasRoom(e, st); });
+}
+function endFetch(name, b, why) {
+  if (b.task) { const got = b.fetched ?? {}, n = Object.keys(got).length; result(b.task, n > 0, n ? `Picked up ${Object.entries(got).map(([k, v]) => `${v} ${k}`).join(", ")}${why ? ` (${why})` : ""}` : `Got nothing: ${why || "nothing within reach"}`); b.task = undefined; }
+  b.mode = "follow"; b.fetchId = undefined; b.fetchType = undefined; b.stuck = 0; clearWaypoint(name);
+}
+function fetchTick(name, b, e) {
+  const now = system.currentTick;
+  if (now - (b.fetchSince ?? now) > 20 * 90) return endFetch(name, b, "out of time");
+  const p = playerByName(b.followName);
+  if (!b.task && p && dist(e.location, p.location) > LEASH + 12) return endFetch(name, b, "player left");
+  let it = entityById(b.fetchId);
+  if (!it) {
+    it = nextItem(b, e, FETCH_LOOK);
+    if (!it) return endFetch(name, b);
+    b.fetchId = it.id; b.fetchAt = now;
+  }
+  if (dist(e.location, it.location) <= 4) {
+    const before = inventorySummary(e); collectItems(name);
+    for (const [k, v] of Object.entries(inventorySummary(e))) if (v > (before[k] ?? 0)) (b.fetched ??= {})[k] = (b.fetched[k] ?? 0) + v - (before[k] ?? 0);
+    if (alive(it)) (b.badItems ??= new Set()).add(it.id); // no room for it
+    b.fetchId = undefined; return;
+  }
+  if (now - b.fetchAt > 20 * 20) { (b.badItems ??= new Set()).add(it.id); b.fetchId = undefined; return; } // can't get there
+  setWaypoint(name, isWet(e) ? it.location : nextLeg(e, it.location));
+  b.stuck = dist(e.location, b.lastPos ?? e.location) < 0.3 ? (b.stuck ?? 0) + 1 : 0;
+  b.lastPos = { ...e.location };
+  unstick(name, e, it.location, b.stuck);
+}
+function startFetch(b, type) { b.mode = "fetch"; b.auto = false; b.job = null; b.fetchId = undefined; b.fetchType = type; b.fetched = {}; b.fetchSince = system.currentTick; b.stuck = 0; }
+
 // ---------- per-tick behaviour ----------
 function tickBots() {
   for (const [name, b] of bots) {
     const e = botEntity(name);
     if (!e) continue;
+    if (safe(() => boatTick(name, b, e))) continue;
+    if (b.mode === "fetch") { fetchTick(name, b, e); continue; }
     if (b.mode === "goto") {
       if (Math.hypot(e.location.x - b.target.x, e.location.z - b.target.z) <= ARRIVE_DIST && Math.abs(e.location.y - b.target.y) <= 4) {
         clearWaypoint(name); b.mode = "idle";
@@ -936,6 +1239,11 @@ function stepBack(e, t, power) {
 function fight(name, b, e, t) {
   const now = system.currentTick, d = dist(e.location, t.location);
   const hp = safe(() => e.getComponent("minecraft:health").currentValue) ?? 40;
+  if (isWet(e)) { // no footwork in water: swim at it and keep hitting
+    if (d > 2.8) { setWaypoint(name, t.location); return; }
+    if (now - (b.lastHit ?? -99) >= 10) { hit(e, t); b.lastHit = now; }
+    return;
+  }
   if (b.backoffUntil && now < b.backoffUntil) { setWaypoint(name, awayFrom(e, t.location, 6)); return; }
   if (t.typeId === "minecraft:creeper") {
     // poke it once, jump away before it blows, come back when it calms down
@@ -973,7 +1281,7 @@ function nearestHostile(d, loc, radius) {
   return list[0];
 }
 function startAutoAttack(name, b, target, why) {
-  if (b.mode === "attack") return;
+  if (b.mode === "attack" || b.boarding || ridingBoat(botEntity(name))) return; // in a boat, boatTick hits what comes close
   b.prevMode = b.mode; b.prevTask = b.task; b.task = undefined;
   b.mode = "attack"; b.targetId = target.id; b.auto = true;
   event("fight", name, `${name} is fighting a ${target.typeId.replace("minecraft:", "")} (${why})`);
@@ -985,7 +1293,7 @@ function instincts() {
     const hp = safe(() => e.getComponent("minecraft:health").currentValue) ?? 40;
     if (hp > 0) rememberBag(name, e);
     // low health: stop fighting, run to the player, heal up
-    if (hp < LOW_HP && !b.retreating) {
+    if (hp < (isWet(e) ? LOW_HP + 6 : LOW_HP) && !b.retreating) {
       b.retreating = true; b.auto = false; b.targetId = undefined;
       const p = playerByName(b.followName);
       if (p) { b.mode = "follow"; b.followName = p.name; } else { b.mode = "idle"; clearWaypoint(name); }
@@ -1002,7 +1310,7 @@ function instincts() {
     // very slow natural regeneration out of combat (food is much faster)
     if (b.mode !== "attack" && hp < 40 && (system.currentTick % 300) < 10) heal(e, 1);
     // guard: hit monsters close to me or to the player I follow
-    if (!b.retreating && (b.mode === "idle" || b.mode === "follow" || b.mode === "life")) {
+    if (!b.retreating && (b.mode === "idle" || b.mode === "follow" || b.mode === "life" || (b.mode === "fetch" && !b.task))) {
       const p = b.mode !== "idle" ? playerByName(b.followName) : undefined;
       const m = nearestHostile(e.dimension, e.location, 10) ?? (p ? nearestHostile(p.dimension, p.location, 12) : undefined);
       if (m) startAutoAttack(name, b, m, p ? `protecting ${p.name}` : "self-defense");
@@ -1051,6 +1359,14 @@ function quickChatCommand(player, msg) {
     if (!msg.toLowerCase().includes(name.toLowerCase())) continue;
     if (/给我|交出来|东西给|give me/i.test(msg)) { giveAllTo(name, player); }
     else if (/自己玩|干活|去忙|随便玩|自由|work|go play/i.test(msg)) { b.life = true; b.followUntil = 0; b.job = null; b.mode = "follow"; b.followName = player.name; world.sendMessage(`<§d${name}§r> 好，我在附近找点事做。`); }
+    else if (/捡|pick up/i.test(msg)) { const e = botEntity(name); b.badItems = new Set(); if (e && nextItem(b, e, FETCH_LOOK)) { if (ridingBoat(e)) { leaveBoat(name, b, e); b.noBoatUntil = system.currentTick + 20 * 40; } b.life = true; b.followName = player.name; startFetch(b); world.sendMessage(`<§d${name}§r> 我去捡！`); } else world.sendMessage(`<§d${name}§r> 附近没看到掉的东西。`); }
+    else if (/下船|get off|get out/i.test(msg)) { const e = botEntity(name); if (e && leaveBoat(name, b, e)) { b.noBoatUntil = system.currentTick + 20 * 60; world.sendMessage(`<§d${name}§r> 下来了。`); } }
+    else if (/上船|坐船|get in|board/i.test(msg)) {
+      const e = botEntity(name); if (!e) continue;
+      const r = handlers.boat({ bot: name, args: { action: "board" } });
+      b.life = true; b.mode = "follow"; b.followName = player.name;
+      world.sendMessage(`<§d${name}§r> ${r[0] ? "来，上船！" : "我旁边没有船，给我五块一样的木板我自己做。"}`);
+    }
     else if (/过来|跟着|跟我|come|follow/i.test(msg)) { b.life = true; b.job = null; b.mode = "follow"; b.followName = player.name; b.auto = false; b.followUntil = system.currentTick + 20 * 90; world.sendMessage(`<§d${name}§r> 来了！`); }
     else if (/停|别动|stop|stay/i.test(msg)) { b.mode = "idle"; b.life = false; b.job = null; b.auto = false; clearWaypoint(name); world.sendMessage(`<§d${name}§r> 好，我不动了。叫我"干活"我再去忙。`); }
     else if (/打|攻击|attack|fight/i.test(msg)) {
@@ -1105,6 +1421,7 @@ function snapshot() {
     name: p.name,
     location: round(p.location),
     health: safe(() => Math.round(p.getComponent("minecraft:health").currentValue)),
+    in_boat: ridingBoat(p) ? true : undefined,
   }));
   const companions = [];
   for (const [name, b] of bots) {
@@ -1120,8 +1437,10 @@ function snapshot() {
       location: round(e.location),
       health: safe(() => Math.round(e.getComponent("minecraft:health").currentValue)),
       inventory: inventorySummary(e),
+      in_boat: ridingBoat(e) ? (isDriver(e, ridingBoat(e)) ? "rowing" : "passenger") : undefined,
       equipment: getEquip(e), armor_points: armorPoints(getEquip(e)), attack_damage: attackDamage(e),
       nearby,
+      dropped_items: droppedItems(e.dimension, e.location, FETCH_LOOK).slice(0, 12).map((i) => ({ item: itemStackOf(i).typeId, count: itemStackOf(i).amount, location: round(i.location) })),
     });
   }
   return { chat_supported: !!safe(() => world.afterEvents.chatSend), time_of_day: safe(() => world.getTimeOfDay()), day: safe(() => world.getDay()), players, companions };
@@ -1157,6 +1476,8 @@ async function sync() {
 
 system.runInterval(() => safe(rediscover), 100);
 system.runInterval(tickBots, 10);
+system.runInterval(() => safe(row), 2);
+system.runInterval(() => safe(swim), 2);
 system.runInterval(() => safe(lifeTick), 20);
 system.runInterval(() => safe(instincts), 10);
 system.runInterval(sync, POLL_TICKS);
