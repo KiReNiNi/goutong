@@ -182,7 +182,7 @@ c = await comp("Claude");
 check("boat: takes its own boat back", c.inventory["minecraft:oak_boat"] === 1, JSON.stringify(c.inventory));
 // mining by the player's rules
 await tool("stop", { bot: "Claude" }); await sleep(200);
-nini.location = { x: 60, y: 64, z: 60 }; claudeEnt.location = { x: 60, y: 64, z: 62 }; claudeEnt.inv = new claudeEnt.inv.constructor(27);
+off(b1, nini); nini.location = { x: 60, y: 64, z: 60 }; claudeEnt.location = { x: 60, y: 64, z: 62 }; claudeEnt.inv = new claudeEnt.inv.constructor(27);
 const at = (x, t) => W.blocks.set(`${x},64,64`, t);
 at(60, "minecraft:deepslate"); at(61, "5fs_br:sulfur_ore"); at(62, "minecraft:stone");
 claudeEnt.inv.addItem(new ItemStack("minecraft:iron_pickaxe", 1));
@@ -200,6 +200,7 @@ check("rules: steel does deepslate, and it takes time", r.data.ok === true && Da
 r = await tool("mine_block", { bot: "Claude", x: 61, y: 64, z: 64 });
 check("rules: sulfur needs diamond", r.data.ok === false && r.data.msg.includes("diamond"), r.data.msg);
 r = await tool("give_item", { bot: "Claude", player: "妮妮", item: "5fs_br:steel_pickaxe" });
+check("rules: hands over the pickaxe", r.data.ok === true, r.data.msg);
 const lying = W.getEntities({ type: "minecraft:item" }).find((x) => x.itemStack.typeId === "5fs_br:steel_pickaxe");
 check("rules: a given tool keeps its wear", lying?.itemStack.dmg === 6, String(lying?.itemStack.dmg)); lying?.remove();
 await tool("unequip", { bot: "Claude" }); claudeEnt.inv = new claudeEnt.inv.constructor(27);
