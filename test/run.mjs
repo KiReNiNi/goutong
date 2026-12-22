@@ -169,6 +169,9 @@ r = await tool("boat", { bot: "Claude", action: "leave" });
 check("boat: leave", r.data.ok === true && !claudeEnt.vehicle, r.data.msg);
 claudeEnt.inv.addItem(new ItemStack("minecraft:oak_planks", 5));
 r = await tool("craft", { bot: "Claude", item: "boat" });
+check("boat needs a crafting table", r.data.ok === false, r.data.msg);
+claudeEnt.inv.addItem(new ItemStack("minecraft:crafting_table", 1));
+r = await tool("craft", { bot: "Claude", item: "boat" });
 check("craft a boat", r.data.ok === true && r.data.data.inventory["minecraft:oak_boat"] === 1, r.data.msg);
 claudeEnt.location = { x: 178, y: 63.6, z: 3 };
 r = await tool("boat", { bot: "Claude", action: "board" });
@@ -177,6 +180,37 @@ check("boat: puts down its own and gets in", claudeEnt.vehicle && claudeEnt.vehi
 r = await tool("boat", { bot: "Claude", action: "leave" });
 c = await comp("Claude");
 check("boat: takes its own boat back", c.inventory["minecraft:oak_boat"] === 1, JSON.stringify(c.inventory));
+// mining by the player's rules
+await tool("stop", { bot: "Claude" }); await sleep(200);
+nini.location = { x: 60, y: 64, z: 60 }; claudeEnt.location = { x: 60, y: 64, z: 62 }; claudeEnt.inv = new claudeEnt.inv.constructor(27);
+const at = (x, t) => W.blocks.set(`${x},64,64`, t);
+at(60, "minecraft:deepslate"); at(61, "5fs_br:sulfur_ore"); at(62, "minecraft:stone");
+claudeEnt.inv.addItem(new ItemStack("minecraft:iron_pickaxe", 1));
+r = await tool("mine_block", { bot: "Claude", x: 60, y: 64, z: 64 });
+check("rules: iron pickaxe can't do deepslate", r.data.ok === false && r.data.msg.includes("steel"), r.data.msg);
+r = await tool("mine_block", { bot: "Claude", x: 62, y: 64, z: 64 });
+const pickNow = () => claudeEnt.inv.slots.find((x) => x?.typeId.endsWith("_pickaxe"));
+check("rules: stone works and wears the pickaxe", r.data.ok === true && pickNow().dmg === 1, `${r.data.msg} damage ${pickNow()?.dmg}`);
+claudeEnt.inv.slots.find((x) => x?.typeId === "minecraft:iron_pickaxe").dmg = 249; at(62, "minecraft:stone");
+r = await tool("mine_block", { bot: "Claude", x: 62, y: 64, z: 64 });
+check("rules: a used-up pickaxe breaks", r.data.ok === true && !pickNow(), log.at(-1));
+claudeEnt.inv.addItem(new ItemStack("5fs_br:steel_pickaxe", 1, 5));
+const t0 = Date.now(); r = await tool("mine_block", { bot: "Claude", x: 60, y: 64, z: 64 });
+check("rules: steel does deepslate, and it takes time", r.data.ok === true && Date.now() - t0 >= 120, `${r.data.msg} ${Date.now() - t0} ms`);
+r = await tool("mine_block", { bot: "Claude", x: 61, y: 64, z: 64 });
+check("rules: sulfur needs diamond", r.data.ok === false && r.data.msg.includes("diamond"), r.data.msg);
+r = await tool("give_item", { bot: "Claude", player: "妮妮", item: "5fs_br:steel_pickaxe" });
+const lying = W.getEntities({ type: "minecraft:item" }).find((x) => x.itemStack.typeId === "5fs_br:steel_pickaxe");
+check("rules: a given tool keeps its wear", lying?.itemStack.dmg === 6, String(lying?.itemStack.dmg)); lying?.remove();
+await tool("unequip", { bot: "Claude" }); claudeEnt.inv = new claudeEnt.inv.constructor(27);
+claudeEnt.inv.addItem(new ItemStack("minecraft:iron_sword", 1, 10)); await tool("equip", { bot: "Claude" });
+fake.spawnZombie({ x: 61, y: 64, z: 63 }); await tool("attack", { bot: "Claude", type: "zombie" });
+await tool("unequip", { bot: "Claude" });
+check("rules: fighting wears the sword", claudeEnt.inv.slots.find((x) => x?.typeId === "minecraft:iron_sword")?.dmg > 10, String(claudeEnt.inv.slots.find((x) => x?.typeId === "minecraft:iron_sword")?.dmg));
+claudeEnt.inv.addItem(new ItemStack("minecraft:diamond", 3)); claudeEnt.inv.addItem(new ItemStack("minecraft:stick", 2)); claudeEnt.inv.addItem(new ItemStack("minecraft:crafting_table", 1));
+r = await tool("craft", { bot: "Claude", item: "diamond_pickaxe" });
+check("rules: diamond pickaxe needs steel rods", r.data.ok === false, r.data.msg);
+
 // swimming: no boats around
 b1.remove(); claudeEnt.inv = new claudeEnt.inv.constructor(27); claudeEnt.hp = 40;
 nini.location = { x: 150, y: 63.2, z: 10 }; claudeEnt.location = { x: 170, y: 63.2, z: 10 };

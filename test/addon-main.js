@@ -140,10 +140,10 @@ function unstick(name, e, target, stuck) {
   const sx = fx + Math.round(ux), sz = fz + Math.round(uz);
   for (const yy of [fy + 1, fy + 2]) {
     const t = at(sx, yy, sz);
-    if (t && DIGGABLE.has(t)) safe(() => cmd(d, `setblock ${sx} ${yy} ${sz} air destroy`));
+    if (t && DIGGABLE.has(t) && (requiredTier(t) <= 1 || canBreak(e, t))) safe(() => cmd(d, `setblock ${sx} ${yy} ${sz} air destroy`));
   }
   const above = at(fx, fy + 2, fz);
-  if (above && DIGGABLE.has(above)) safe(() => cmd(d, `setblock ${fx} ${fy + 2} ${fz} air destroy`));
+  if (above && DIGGABLE.has(above) && (requiredTier(above) <= 1 || canBreak(e, above))) safe(() => cmd(d, `setblock ${fx} ${fy + 2} ${fz} air destroy`));
   system.runTimeout(() => { if (alive(e)) safe(() => e.applyImpulse({ x: ux * 0.3, y: 0.55, z: uz * 0.3 })); }, 4);
 }
 
@@ -235,10 +235,22 @@ const handlers = {
     const block = e.dimension.getBlock({ x, y, z });
     if (!block || block.typeId === "minecraft:air") return [false, "Nothing to mine there"];
     if (block.typeId === "minecraft:bedrock") return [false, "Bedrock can't be mined"];
-    const type = block.typeId;
-    cmd(e.dimension, `setblock ${x} ${y} ${z} air destroy`);
-    system.runTimeout(() => collectItems(c.bot), 5);
-    return [true, `Mined ${type}`];
+    const type = block.typeId, need = requiredTier(type);
+    if (!canBreak(e, type)) return [false, `${type} needs a ${tierName(need)} pickaxe or better; my best is ${pickTier(e) ? tierName(pickTier(e)) : "none"}`];
+    const b = bots.get(c.bot), now = system.currentTick;
+    b.mineFree = Math.max(now, b.mineFree ?? 0) + breakTicks(e, type); // one block at a time, as long as it takes a player
+    system.runTimeout(() => {
+      const e2 = botEntity(c.bot);
+      if (!e2) return result(c.id, false, "Gone before the block broke");
+      if (dist(e2.location, { x: x + 0.5, y: y + 0.5, z: z + 0.5 }) > REACH + 1.5) return result(c.id, false, "Moved away before the block broke");
+      if (blockAt(e2.dimension, { x, y, z }) !== type) return result(c.id, false, "The block is already gone");
+      if (!canBreak(e2, type)) return result(c.id, false, "My tool broke");
+      cmd(e2.dimension, `setblock ${x} ${y} ${z} air destroy`);
+      wearTool(c.bot, e2, type);
+      system.runTimeout(() => collectItems(c.bot), 5);
+      result(c.id, true, `Mined ${type}`);
+    }, b.mineFree - now);
+    return null;
   },
   place_block(c) {
     const e = botEntity(c.bot);
@@ -289,8 +301,9 @@ const handlers = {
     if (dist(e.location, p.location) > 6) return [false, "Too far from the player. Use follow or go_to first."];
     const id = c.args.item.includes(":") ? c.args.item : "minecraft:" + c.args.item;
     const n = Math.max(1, Math.min(64, c.args.count ?? 1));
-    if (!takeItem(e, id, n)) return [false, `${c.bot} doesn't have ${n} ${id}`];
-    p.dimension.spawnItem(new ItemStack(id, n), p.location);
+    const one = n === 1 ? takeOne(e, id) : undefined;
+    if (!one && !takeItem(e, id, n)) return [false, `${c.bot} doesn't have ${n} ${id}`];
+    markGiven(p.dimension.spawnItem(one ?? new ItemStack(id, n), p.location));
     return [true, `Gave ${n} ${id} to ${p.name}`];
   },
   craft(c) {
@@ -338,9 +351,9 @@ const handlers = {
   },
   unequip(c) {
     const e = botEntity(c.bot);
-    const q = getEquip(e), slots = c.args.slot && c.args.slot !== "all" ? [c.args.slot] : Object.keys(q);
+    const q = getEquip(e), slots = c.args.slot && c.args.slot !== "all" ? [c.args.slot] : Object.keys(q).filter((k) => k !== "wear");
     const out = [];
-    for (const sl of slots) if (q[sl]) { giveItem(e, q[sl], 1); out.push(q[sl]); delete q[sl]; }
+    for (const sl of slots) if (q[sl]) { container(e).addItem(makeStack(q[sl], q.wear?.[sl])); out.push(q[sl]); delete q[sl]; if (q.wear) delete q.wear[sl]; }
     setEquip(e, q);
     return [true, out.length ? `Took off ${out.join(", ")} (now in my inventory)` : "Nothing to take off"];
   },
@@ -494,13 +507,16 @@ function takeMatching(e, pred, n) {
   }
   return used;
 }
-function toolSet(prefix, mat) {
+const isSteel = (id) => id === "5fs_br:steel_ingot", isSteelRod = (id) => id === "5fs_br:steel_rod";
+const HAND_MADE = new Set(["stick", "crafting_table", "torch"]);
+function tableNear(e) { return countMatching(e, eq("crafting_table")) > 0 || !!scanFor(e, 4, -2, 2, (t) => t === "minecraft:crafting_table"); }
+function toolSet(prefix, mat, rod = eq("stick")) {
   return {
-    [prefix + "_pickaxe"]: { needs: [[mat, 3], [eq("stick"), 2]] },
-    [prefix + "_axe"]: { needs: [[mat, 3], [eq("stick"), 2]] },
-    [prefix + "_sword"]: { needs: [[mat, 2], [eq("stick"), 1]] },
-    [prefix + "_shovel"]: { needs: [[mat, 1], [eq("stick"), 2]] },
-    [prefix + "_hoe"]: { needs: [[mat, 2], [eq("stick"), 2]] },
+    [prefix + "_pickaxe"]: { needs: [[mat, 3], [rod, 2]] },
+    [prefix + "_axe"]: { needs: [[mat, 3], [rod, 2]] },
+    [prefix + "_sword"]: { needs: [[mat, 2], [rod, 1]] },
+    [prefix + "_shovel"]: { needs: [[mat, 1], [rod, 2]] },
+    [prefix + "_hoe"]: { needs: [[mat, 2], [rod, 2]] },
   };
 }
 const RECIPES = {
@@ -515,7 +531,8 @@ const RECIPES = {
   bowl: { needs: [[isPlanks, 3]], makes: 4 },
   ladder: { needs: [[eq("stick"), 7]], makes: 3 },
   ...toolSet("wooden", isPlanks), ...toolSet("stone", isStoneMat),
-  ...toolSet("iron", eq("iron_ingot")), ...toolSet("diamond", eq("diamond")),
+  ...toolSet("iron", eq("iron_ingot")), ...toolSet("diamond", eq("diamond"), isSteelRod),
+  steel_rod: { needs: [[isSteel, 3]], makes: 2, out: "5fs_br:steel_rod" }, steel_pickaxe: { needs: [[isSteel, 3], [isSteelRod, 2]], out: "5fs_br:steel_pickaxe" },
 };
 const COOK = {
   beef: "cooked_beef", porkchop: "cooked_porkchop", chicken: "cooked_chicken", mutton: "cooked_mutton",
@@ -533,13 +550,14 @@ function craftOnce(e, name) {
     giveItem(e, `minecraft:${w}_planks`, 4);
     return [true, `minecraft:${w}_planks`, 4];
   }
+  if (!HAND_MADE.has(want) && (RECIPES[want] || want.endsWith("boat")) && !tableNear(e)) return [false, "need a crafting table in my bag or within 4 blocks"];
   if (want === "boat" || want.endsWith("_boat")) { // 5 planks of the same wood
     const w = WOODS.find((x) => x !== "crimson" && x !== "warped" && (want === "boat" || want === x + "_boat") && countMatching(e, eq(x + "_planks")) >= 5);
     if (!w) return [false, "a boat needs 5 planks of the same wood"];
     takeMatching(e, eq(w + "_planks"), 5); giveItem(e, `minecraft:${w}_boat`, 1);
     return [true, `minecraft:${w}_boat`, 1];
   }
-  let r = RECIPES[want], out = "minecraft:" + want;
+  let r = RECIPES[want], out = r?.out ?? "minecraft:" + want;
   if (!r) return [false, `I don't know how to make ${want}. I can make: planks, boat, ${Object.keys(RECIPES).join(", ")}`];
   for (const [pred, n] of r.needs) if (countMatching(e, pred) < n) return [false, `not enough materials for ${want}`];
   const used = {};
@@ -551,6 +569,78 @@ function craftOnce(e, name) {
 
 
 // ---------- survival: equipment, eating, potions, chests, farming ----------
+// ---------- mining by the player's rules: pickaxe tier (Bedrock Reimagined's own ladder), time, wear ----------
+const PICK_TIER = { wooden: 1, stone: 2, golden: 3, copper: 4, iron: 5, steel: 6, emerald: 7, diamond: 8, crystalline: 9, obsidian: 9, netherite: 10, meteorite: 11, cobalt: 12, dragonite: 13 };
+const PICK_SPEED = { wooden: 2, stone: 4, golden: 12, copper: 5, iron: 6, steel: 7, emerald: 7.5, diamond: 8 }; // the rest: 9
+const matOf = (id) => id.replace(/^[a-z0-9_]+:/, "").match(/^([a-z]+)_(pickaxe|axe|shovel|sword|hoe)$/);
+function requiredTier(id) { // 0 = no pickaxe needed
+  const n = id.replace(/^[a-z0-9_]+:/, "");
+  if (/^end_|purpur|chorus|dragonite|shulker_box|^ender_chest/.test(n)) return 12;
+  if (/brimstone|^cobalt_ore/.test(n)) return 10;
+  if (/^(netherrack|basalt|blackstone|quartz_ore|nether_gold_ore|soul_sand|ancient_debris)|meteor/.test(n)) return 9;
+  if (/obsidian|glintrock|crystalline|sulfur_ore|petrified/.test(n) || (/geode/.test(n) && !/rose_quartz/.test(n))) return 8;
+  if (/deepslate|diamond_(ore|block)|enchanting_table|rune_?stone/.test(n)) return 6;
+  if (/rose_quartz/.test(n)) return /geode/.test(n) ? 8 : 6;
+  if (/^(emerald|gold|redstone|lit_redstone)_ore|^steel_/.test(n)) return 5;
+  if (/^iron_|^anvil|cauldron|hopper|rail$|piston/.test(n)) return 4;
+  if (/^(copper|lapis)_ore/.test(n)) return 2;
+  if (/stone|_ore$|granite|diorite|andesite|tuff|brick|terracotta|concrete$|calcite|furnace|sandstone/.test(n)) return 1;
+  return 0;
+}
+const tierName = (t) => Object.keys(PICK_TIER).find((k) => PICK_TIER[k] === t) ?? "better";
+const pickTierOf = (id) => { const m = matOf(id); return m && m[2] === "pickaxe" ? PICK_TIER[m[1]] ?? 0 : 0; };
+function hardness(id) {
+  const n = id.replace(/^[a-z0-9_]+:/, "");
+  if (/obsidian/.test(n)) return 50;
+  if (/leaves|grass$|flower|sapling|torch|snow_layer/.test(n)) return 0.1;
+  if (/^(dirt|grass_block|sand|red_sand|gravel|clay|mud|podzol|coarse_dirt|rooted_dirt|farmland|soul_sand|snow)$/.test(n)) return 0.6;
+  if (/deepslate.*_ore$/.test(n)) return 4.5;
+  if (/_ore$|deepslate|debris|_block$/.test(n)) return 3;
+  if (/_(log|wood|stem|planks)$|cobble|chest|crafting_table/.test(n)) return 2;
+  return 1.5;
+}
+// the cheapest tool that does the job: { slot, id } from the bag, or null
+function toolFor(e, block) {
+  const need = requiredTier(block), wood = /_(log|wood|stem|planks)$/.test(block), inv = container(e);
+  let best = null, bt = 99;
+  for (let i = 0; inv && i < inv.size; i++) {
+    const st = inv.getItem(i), m = st && matOf(st.typeId); if (!m) continue;
+    const t = PICK_TIER[m[1]] ?? 0;
+    if (need ? m[2] === "pickaxe" && t >= need && t < bt : wood && m[2] === "axe" && t < bt) { best = { slot: i, id: st.typeId }; bt = t; }
+  }
+  return best;
+}
+function canBreak(e, block) { return requiredTier(block) === 0 || !!toolFor(e, block); }
+function breakTicks(e, block) {
+  const tool = toolFor(e, block), sp = tool ? PICK_SPEED[matOf(tool.id)[1]] ?? 9 : 1;
+  return Math.max(4, Math.ceil(((hardness(block) * 1.5) / sp) * 20));
+}
+const durabilityOf = (st) => safe(() => st.getComponent("minecraft:durability"));
+function wearTool(name, e, block) { // one use off the tool that broke it; it can snap
+  const tool = toolFor(e, block); if (!tool) return;
+  const inv = container(e), st = inv.getItem(tool.slot), d = durabilityOf(st);
+  if (!d) return;
+  if (d.damage + 1 >= d.maxDurability) { inv.setItem(tool.slot, undefined); say(name, "我的工具用坏了！"); event("tool_broke", name, `${name}'s ${tool.id} broke`); return; }
+  d.damage += 1; inv.setItem(tool.slot, st);
+}
+// worn gear: what it is wearing or holding is stored as an id plus how much of it is used up
+function makeStack(id, damage) { const st = new ItemStack(id, 1), d = durabilityOf(st); if (d && damage) safe(() => { d.damage = Math.min(damage, d.maxDurability - 1); }); return st; }
+function takeOne(e, id) { // the very item from the bag, wear and enchantments included
+  const inv = container(e);
+  for (let i = 0; inv && i < inv.size; i++) { const st = inv.getItem(i); if (st?.typeId === id && st.amount === 1) { inv.setItem(i, undefined); return st; } }
+  return undefined;
+}
+function wearGear(name, e, slots, n = 1) {
+  const q = getEquip(e); let changed = false;
+  for (const sl of slots) {
+    if (!q[sl]) continue;
+    const max = durabilityOf(new ItemStack(q[sl], 1))?.maxDurability; if (!max) continue;
+    q.wear ??= {}; q.wear[sl] = (q.wear[sl] ?? 0) + n; changed = true;
+    if (q.wear[sl] >= max) { say(name, sl === "weapon" ? "我的剑砍断了！" : "我的护甲碎了一件！"); event("tool_broke", name, `${name}'s ${q[sl]} broke`); delete q[sl]; delete q.wear[sl]; }
+  }
+  if (changed) setEquip(e, q);
+}
+
 const WEAPON_DMG = { wooden: 6, golden: 6, stone: 7, copper: 7, iron: 8, diamond: 9, netherite: 10 };
 const ARMOR_PTS = {
   leather: [1, 3, 2, 1], golden: [2, 5, 3, 1], chainmail: [2, 5, 4, 1], copper: [2, 4, 3, 1],
@@ -592,10 +682,11 @@ function attackDamage(e) {
 function equipItem(e, id) {
   const slot = slotFor(id);
   if (!slot) return [false, `${id} isn't a weapon or armor`];
-  if (!takeItem(e, id, 1)) return [false, `I don't have ${id}`];
-  const q = getEquip(e);
-  if (q[slot]) giveItem(e, q[slot], 1);
-  q[slot] = id; setEquip(e, q);
+  const st = takeOne(e, id);
+  if (!st) return [false, `I don't have ${id}`];
+  const q = getEquip(e); q.wear ??= {};
+  if (q[slot]) container(e).addItem(makeStack(q[slot], q.wear[slot]));
+  q[slot] = id; q.wear[slot] = durabilityOf(st)?.damage ?? 0; setEquip(e, q);
   return [true, `Equipped ${id} (${slot})`];
 }
 function betterThan(id, cur, slot) {
@@ -698,12 +789,14 @@ function takeItem(e, id, n) {
   }
   return true;
 }
+const given = new Set(); // things handed to a player: not mine to pick up again
+function markGiven(it) { if (it?.id) { given.add(it.id); if (given.size > 200) given.delete(given.values().next().value); } }
 function collectItems(name) {
   const e = botEntity(name);
   if (!e) return;
   for (const it of e.dimension.getEntities({ location: e.location, maxDistance: 6, type: "minecraft:item" })) {
     const stack = it.getComponent("minecraft:item")?.itemStack;
-    if (!stack) continue;
+    if (!stack || given.has(it.id)) continue;
     const left = container(e)?.addItem(stack), loc = { ...it.location };
     if (!left) safe(() => it.remove());
     else if (left.amount < stack.amount) { safe(() => it.remove()); safe(() => e.dimension.spawnItem(left, loc)); }
@@ -732,7 +825,6 @@ const STONE_DROP = {
 };
 const NATURAL_STONE = new Set(["minecraft:stone", "minecraft:deepslate", "minecraft:granite", "minecraft:diorite", "minecraft:andesite", "minecraft:tuff"]);
 const isOre = (t) => t.endsWith("_ore") && t in STONE_DROP;
-const PICK_TIER = { wooden_pickaxe: 1, golden_pickaxe: 1, stone_pickaxe: 2, iron_pickaxe: 3, diamond_pickaxe: 4, netherite_pickaxe: 4 };
 const FOOD_ANIMALS = ["minecraft:cow", "minecraft:pig", "minecraft:sheep", "minecraft:chicken", "minecraft:rabbit"];
 const isLogBlock = (t) => !!t && /_(log|stem)$/.test(t) && !t.includes("stripped");
 const isLeaves = (t) => !!t && (t.endsWith("_leaves") || t.includes("leaves"));
@@ -741,8 +833,7 @@ const say = (name, text) => world.sendMessage(`<§d${name}§r> ${text}`);
 function pickTier(e) {
   let best = 0;
   const all = { ...inventorySummary(e) };
-  const w = getEquip(e).weapon; if (w) all[w] = 1;
-  for (const id of Object.keys(all)) best = Math.max(best, PICK_TIER[id.replace("minecraft:", "")] ?? 0);
+  for (const id of Object.keys(all)) best = Math.max(best, pickTierOf(id));
   return best;
 }
 const has = (e, id) => countMatching(e, eq(id)) > 0 || getEquip(e).weapon === "minecraft:" + id;
@@ -755,10 +846,11 @@ function chores(name, e) {
   const logs = countMatching(e, (id) => !!woodOf(id));
   if (countMatching(e, isPlanks) < 8 && logs > 0) make("planks", Math.min(logs, 2));
   if (countMatching(e, eq("stick")) < 4 && countMatching(e, isPlanks) >= 2) make("stick");
+  if (countMatching(e, eq("crafting_table")) < 1 && countMatching(e, isPlanks) >= 4 && !tableNear(e)) make("crafting_table");
   const tier = pickTier(e);
   if (tier < 1 && make("wooden_pickaxe")) did = "做了一把木镐";
   if (tier < 2 && countMatching(e, isStoneMat) >= 3 && make("stone_pickaxe")) did = "做了一把石镐";
-  if (tier < 3 && countMatching(e, eq("iron_ingot")) >= 3 && make("iron_pickaxe")) did = "做了一把铁镐";
+  if (tier < 5 && countMatching(e, eq("iron_ingot")) >= 3 && make("iron_pickaxe")) did = "做了一把铁镐";
   const wpn = (getEquip(e).weapon ?? "").replace("minecraft:", "");
   if (!/sword|axe/.test(wpn) && !has(e, "wooden_sword") && make("wooden_sword")) did ||= "做了一把木剑";
   if (!/stone_sword|iron_sword|diamond_sword/.test(wpn) && countMatching(e, isStoneMat) >= 2 && !has(e, "stone_sword") && make("stone_sword")) did ||= "做了一把石剑";
@@ -821,10 +913,10 @@ function chooseJob(name, b, e, p) {
   // stone and ores (needs a pickaxe)
   const tier = pickTier(e);
   if (tier >= 1) {
-    const ore = scanFor(e, 12, -1, 3, (t, q) => isOre(t) && (STONE_DROP[t][2] ?? 1) <= tier && !bad.has(key(q)) && nearPlayer(q) && exposed(d, q));
+    const ore = scanFor(e, 12, -1, 3, (t, q) => isOre(t) && requiredTier(t) <= tier && !bad.has(key(q)) && nearPlayer(q) && exposed(d, q));
     if (ore) return { kind: "mine", pos: ore, say: "那边有矿，我去挖" };
     if (countMatching(e, isStoneMat) < 32) {
-      const st = scanFor(e, 12, 0, 3, (t, q) => NATURAL_STONE.has(t) && !bad.has(key(q)) && nearPlayer(q) && exposed(d, q));
+      const st = scanFor(e, 12, 0, 3, (t, q) => NATURAL_STONE.has(t) && requiredTier(t) <= tier && !bad.has(key(q)) && nearPlayer(q) && exposed(d, q));
       if (st) return { kind: "mine", pos: st, say: "我去挖点石头" };
     }
   }
@@ -860,7 +952,12 @@ function doJob(name, b, e) {
   const t = blockAt(d, j.pos);
   if (j.kind === "chop") {
     if (!isLogBlock(t)) { b.job = null; return; }
-    // take the whole trunk it can reach
+    // take the whole trunk it can reach, after as long as that many logs take
+    let logs = 0;
+    while (isLogBlock(blockAt(d, { ...j.pos, y: j.pos.y + logs })) && j.pos.y + logs - Math.floor(e.location.y) <= REACH) logs++;
+    j.digUntil ??= system.currentTick + breakTicks(e, t) * logs;
+    if (system.currentTick < j.digUntil) return;
+    for (let i = 0; i < logs; i++) wearTool(name, e, t);
     let y = j.pos.y;
     while (isLogBlock(blockAt(d, { ...j.pos, y })) && y - Math.floor(e.location.y) <= REACH) { cmd(d, `setblock ${j.pos.x} ${y} ${j.pos.z} air destroy`); y++; }
     system.runTimeout(() => collectItems(name), 8);
@@ -868,7 +965,10 @@ function doJob(name, b, e) {
   }
   if (j.kind === "mine") {
     const drop = STONE_DROP[t];
-    if (!drop) { b.job = null; return; }
+    if (!drop || !canBreak(e, t)) { b.job = null; return; }
+    j.digUntil ??= system.currentTick + breakTicks(e, t);
+    if (system.currentTick < j.digUntil) return;
+    wearTool(name, e, t);
     cmd(d, `setblock ${j.pos.x} ${j.pos.y} ${j.pos.z} air`);
     giveItem(e, "minecraft:" + drop[0], drop[1]);
     b.job = null; return;
@@ -1139,7 +1239,7 @@ function droppedItems(d, loc, r) {
 }
 function hasRoom(e, st) { const inv = container(e); for (let i = 0; i < inv.size; i++) { const s = inv.getItem(i); if (!s || (s.typeId === st.typeId && s.amount < 64)) return true; } return false; }
 function nextItem(b, e, r) {
-  return droppedItems(e.dimension, e.location, r).find((i) => { const st = itemStackOf(i); return !b.badItems?.has(i.id) && (!b.fetchType || st.typeId === b.fetchType) && hasRoom(e, st); });
+  return droppedItems(e.dimension, e.location, r).find((i) => { const st = itemStackOf(i); return !given.has(i.id) && !b.badItems?.has(i.id) && (!b.fetchType || st.typeId === b.fetchType) && hasRoom(e, st); });
 }
 function endFetch(name, b, why) {
   if (b.task) { const got = b.fetched ?? {}, n = Object.keys(got).length; result(b.task, n > 0, n ? `Picked up ${Object.entries(got).map(([k, v]) => `${v} ${k}`).join(", ")}${why ? ` (${why})` : ""}` : `Got nothing: ${why || "nothing within reach"}`); b.task = undefined; }
@@ -1229,6 +1329,7 @@ function awayFrom(e, from, n) {
 }
 function hit(e, t) {
   safe(() => t.applyDamage(attackDamage(e), { cause: "entityAttack", damagingEntity: e }));
+  safe(() => wearGear(e.nameTag, e, ["weapon"]));
   const dx = t.location.x - e.location.x, dz = t.location.z - e.location.z, h = Math.hypot(dx, dz) || 1;
   safe(() => t.applyImpulse({ x: (dx / h) * 0.45, y: 0.2, z: (dz / h) * 0.45 })); // knockback
 }
@@ -1324,7 +1425,7 @@ safe(() => world.afterEvents.entityHurt.subscribe((ev) => {
   const name = e.nameTag, b = bots.get(name), src = ev.damageSource?.damagingEntity;
   // armor: give back part of the damage (4% per armor point, like vanilla, max 80%)
   const cut = Math.min(0.8, armorPoints(getEquip(e)) * 0.04);
-  if (cut > 0 && ev.damage > 0) heal(e, ev.damage * cut);
+  if (cut > 0 && ev.damage > 0) { heal(e, ev.damage * cut); safe(() => wearGear(name, e, ["head", "chest", "legs", "feet"], Math.max(1, Math.floor(ev.damage / 4)))); }
   if (!b || !src || src.typeId === "minecraft:player" || src.typeId === "aic:companion" || b.retreating) return;
   startAutoAttack(name, b, src, "it attacked me");
 }));
@@ -1350,7 +1451,7 @@ function giveAllTo(name, player) {
   if (!e) return;
   if (dist(e.location, player.location) > 8) { world.sendMessage(`<§d${name}§r> 我离你太远了，等我过去。`); const b = bots.get(name); b.mode = "follow"; b.followName = player.name; b.followUntil = system.currentTick + 20 * 30; return; }
   const inv = container(e); let n = 0;
-  for (let i = 0; i < inv.size; i++) { const st = inv.getItem(i); if (!st) continue; player.dimension.spawnItem(st, player.location); inv.setItem(i, undefined); n += st.amount; }
+  for (let i = 0; i < inv.size; i++) { const st = inv.getItem(i); if (!st) continue; markGiven(player.dimension.spawnItem(st, player.location)); inv.setItem(i, undefined); n += st.amount; }
   world.sendMessage(`<§d${name}§r> ${n ? `给你了，一共 ${n} 个东西。` : "我包里是空的。"}`);
 }
 // simple chat commands that work even without the AI: "Claude 过来" / "Claude 停" / "Claude 打"
@@ -1380,7 +1481,7 @@ function quickChatCommand(player, msg) {
 function bagList(e) {
   const inv = container(e), out = [];
   if (!inv) return out;
-  for (let i = 0; i < inv.size; i++) { const s = inv.getItem(i); if (s) out.push([s.typeId, s.amount]); }
+  for (let i = 0; i < inv.size; i++) { const s = inv.getItem(i); if (s) out.push([s.typeId, s.amount, durabilityOf(s)?.damage ?? 0]); }
   return out;
 }
 function rememberBag(name, e) {
@@ -1410,7 +1511,7 @@ function restoreBag(name, e) {
   if (!raw) return 0;
   let k; try { k = JSON.parse(raw); } catch { return 0; }
   let n = 0;
-  for (const [id, amt] of k.items ?? []) { if (safe(() => giveItem(e, id, amt)) !== null) n += amt; }
+  for (const [id, amt, dmg] of k.items ?? []) { if (safe(() => (dmg ? container(e).addItem(makeStack(id, dmg)) : giveItem(e, id, amt))) !== null) n += amt; }
   if (k.equip) setEquip(e, k.equip);
   safe(() => world.setDynamicProperty(`aic_keep_${name}`, undefined));
   return n;
