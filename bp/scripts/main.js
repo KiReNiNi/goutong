@@ -362,12 +362,12 @@ const handlers = {
     const item = c.args.item ? String(c.args.item) : undefined;
     if (item && /potion/.test(item)) return drinkPotion(e);
     const r = eatFood(e, item);
-    return [r[0], r[1], { health: safe(() => Math.round(e.getComponent("minecraft:health").currentValue)) }];
+    return [r[0], r[1], { health: safe(() => Math.round(e.getComponent("minecraft:health").currentValue)), food: getFood(e).f }];
   },
   drink(c) {
     const e = botEntity(c.bot);
     const r = drinkPotion(e, c.args.kind ? String(c.args.kind).toLowerCase() : undefined);
-    return [r[0], r[1], { health: safe(() => Math.round(e.getComponent("minecraft:health").currentValue)) }];
+    return [r[0], r[1], { health: safe(() => Math.round(e.getComponent("minecraft:health").currentValue)), food: getFood(e).f }];
   },
   chest(c) {
     const e = botEntity(c.bot);
@@ -617,6 +617,7 @@ function breakTicks(e, block) {
 }
 const durabilityOf = (st) => safe(() => st.getComponent("minecraft:durability"));
 function wearTool(name, e, block) { // one use off the tool that broke it; it can snap
+  tire(e, 0.025);
   const tool = toolFor(e, block); if (!tool) return;
   const inv = container(e), st = inv.getItem(tool.slot), d = durabilityOf(st);
   if (!d) return;
@@ -710,6 +711,33 @@ const FOOD = {
   chicken: 2, mutton: 2, cod: 2, salmon: 2, cookie: 2, melon_slice: 2, sweet_berries: 2, glow_berries: 2,
   potato: 1, beetroot: 1, dried_kelp: 1,
 };
+// ---------- hunger, like the player's bar: 20 points, used up by moving, mining, fighting and healing ----------
+// Health only comes back while well fed; an empty bar hurts (down to 1 heart).
+function getFood(e) { try { return { f: 20, s: 5, x: 0, ...JSON.parse(e.getDynamicProperty("aic_food") ?? "{}") }; } catch { return { f: 20, s: 5, x: 0 }; } }
+function setFood(e, q) { safe(() => e.setDynamicProperty("aic_food", JSON.stringify({ f: q.f, s: Math.round(q.s * 100) / 100, x: Math.round(q.x * 1000) / 1000 }))); }
+function burn(q, amount) { q.x += amount; while (q.x >= 4) { q.x -= 4; if (q.s > 0) q.s = Math.max(0, q.s - 1); else q.f = Math.max(0, q.f - 1); } return q; }
+function tire(e, amount) { setFood(e, burn(getFood(e), amount)); }
+function hungerTick() { // once a second
+  for (const [name, b] of bots) {
+    const e = botEntity(name); if (!e) continue;
+    const q = getFood(e), hp = safe(() => e.getComponent("minecraft:health").currentValue) ?? 40, now = system.currentTick;
+    if (hp <= 0) continue;
+    const moved = b.foodPos ? Math.hypot(e.location.x - b.foodPos.x, e.location.z - b.foodPos.z) : 0;
+    b.foodPos = { ...e.location };
+    if (moved < 12 && !ridingBoat(e)) burn(q, moved * (isWet(e) ? 0.02 : 0.05)); // further than that in a second = teleported
+    if (now - (b.foodAt ?? 0) >= 80) {
+      b.foodAt = now;
+      if (q.f >= 18 && hp < 40) { heal(e, 2); burn(q, 6); }
+      else if (q.f <= 0 && hp > 2) safe(() => e.getComponent("minecraft:health").setCurrentValue(Math.max(2, hp - 1)));
+    }
+    setFood(e, q);
+    const hurt = hp < 40 && q.f < 18, hungry = q.f <= 14;
+    if ((hurt || hungry) && (b.mode !== "attack" || b.retreating) && now - (b.ateAt ?? -99) >= 32) {
+      if (eatFood(e)[0]) b.ateAt = now;
+      else if (q.f <= 6 && now - (b.hungrySaid ?? -9999) > 20 * 180) { b.hungrySaid = now; say(name, "我饿了，包里没吃的了……"); event("hungry", name, `${name} is hungry (${q.f}/20) and has no food`); }
+    }
+  }
+}
 const BOWL_FOOD = ["mushroom_stew", "rabbit_stew", "beetroot_soup"];
 function heal(e, amount) {
   const h = e.getComponent("minecraft:health");
@@ -720,18 +748,23 @@ function eatFood(e, only) {
   let pick = only ? only.replace(/^minecraft:/, "") : null;
   if (pick && !(("minecraft:" + pick) in inv)) return [false, `I don't have ${pick}`];
   if (pick && !(pick in FOOD)) return [false, `${pick} isn't food I can eat`];
-  if (!pick) { // best food, keep rotten flesh for emergencies
+  const q = getFood(e);
+  if (q.f >= 20 && !pick?.includes("golden_apple")) return [false, "I'm full"];
+  if (!pick) { // what fits best without wasting any, keep rotten flesh for emergencies
     const foods = Object.keys(FOOD).filter((f) => ("minecraft:" + f) in inv && f !== "rotten_flesh" && !f.includes("golden_apple"));
-    foods.sort((a, b) => FOOD[b] - FOOD[a]);
+    const missing = 20 - q.f;
+    foods.sort((a, b) => (FOOD[a] <= missing ? 0 : 1) - (FOOD[b] <= missing ? 0 : 1) || (FOOD[a] <= missing ? FOOD[b] - FOOD[a] : FOOD[a] - FOOD[b]));
     pick = foods[0] ?? (("minecraft:rotten_flesh" in inv) ? "rotten_flesh" : null);
   }
   if (!pick) return [false, "I have nothing to eat"];
   takeItem(e, "minecraft:" + pick, 1);
-  heal(e, FOOD[pick] * 2);
+  q.f = Math.min(20, q.f + FOOD[pick]);
+  q.s = Math.min(q.f, q.s + FOOD[pick] * (pick.includes("golden") ? 2.4 : /^cooked_|stew|bread|soup|baked/.test(pick) ? 1.4 : 0.6));
+  setFood(e, q);
   if (BOWL_FOOD.includes(pick)) giveItem(e, "minecraft:bowl", 1);
   if (pick === "golden_apple") { safe(() => e.addEffect("regeneration", 100, { amplifier: 1 })); safe(() => e.addEffect("absorption", 2400, { amplifier: 0 })); }
   if (pick === "enchanted_golden_apple") { safe(() => e.addEffect("regeneration", 400, { amplifier: 1 })); safe(() => e.addEffect("absorption", 2400, { amplifier: 3 })); safe(() => e.addEffect("resistance", 6000, { amplifier: 0 })); safe(() => e.addEffect("fire_resistance", 6000, { amplifier: 0 })); }
-  return [true, `Ate ${pick}`];
+  return [true, `Ate ${pick} (food ${q.f}/20)`];
 }
 function potionKind(stack) {
   const comp = safe(() => stack.getComponent("minecraft:potion"));
@@ -1329,7 +1362,7 @@ function awayFrom(e, from, n) {
 }
 function hit(e, t) {
   safe(() => t.applyDamage(attackDamage(e), { cause: "entityAttack", damagingEntity: e }));
-  safe(() => wearGear(e.nameTag, e, ["weapon"]));
+  safe(() => wearGear(e.nameTag, e, ["weapon"])); safe(() => tire(e, 0.1));
   const dx = t.location.x - e.location.x, dz = t.location.z - e.location.z, h = Math.hypot(dx, dz) || 1;
   safe(() => t.applyImpulse({ x: (dx / h) * 0.45, y: 0.2, z: (dz / h) * 0.45 })); // knockback
 }
@@ -1404,12 +1437,9 @@ function instincts() {
     if (b.retreating && hp >= SAFE_HP) b.retreating = false;
     // emergency: drink a healing potion when badly hurt
     if (hp < LOW_HP + 4 && (system.currentTick % 40) < 10 && hasHealingPotion(e)) { const r = drinkPotion(e, "heal") ; if (!r[0]) drinkPotion(e, "regen"); }
-    // eat when hurt and not in the middle of a fight (or when retreating)
-    else if (hp <= 30 && (b.mode !== "attack" || b.retreating) && (system.currentTick % 60) < 10) eatFood(e);
+    // (eating and healing: hungerTick)
     // put on better gear picked up along the way
     if ((system.currentTick % 200) < 10) equipBest(e);
-    // very slow natural regeneration out of combat (food is much faster)
-    if (b.mode !== "attack" && hp < 40 && (system.currentTick % 300) < 10) heal(e, 1);
     // guard: hit monsters close to me or to the player I follow
     if (!b.retreating && (b.mode === "idle" || b.mode === "follow" || b.mode === "life" || (b.mode === "fetch" && !b.task))) {
       const p = b.mode !== "idle" ? playerByName(b.followName) : undefined;
@@ -1538,6 +1568,7 @@ function snapshot() {
       location: round(e.location),
       health: safe(() => Math.round(e.getComponent("minecraft:health").currentValue)),
       inventory: inventorySummary(e),
+      food: getFood(e).f,
       in_boat: ridingBoat(e) ? (isDriver(e, ridingBoat(e)) ? "rowing" : "passenger") : undefined,
       equipment: getEquip(e), armor_points: armorPoints(getEquip(e)), attack_damage: attackDamage(e),
       nearby,
@@ -1581,4 +1612,5 @@ system.runInterval(() => safe(row), 2);
 system.runInterval(() => safe(swim), 2);
 system.runInterval(() => safe(lifeTick), 20);
 system.runInterval(() => safe(instincts), 10);
+system.runInterval(() => safe(hungerTick), 20);
 system.runInterval(sync, POLL_TICKS);
