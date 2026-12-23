@@ -108,7 +108,7 @@ r = await tool("stop", { bot: "Claude" });
 check("stop", r.data.ok === true, r.data.msg);
 
 // survival: gear, food, farming
-const claudeEnt = [...fake.overworld.entities.values()].find((x) => x.nameTag === "Claude");
+let claudeEnt = [...fake.overworld.entities.values()].find((x) => x.nameTag === "Claude");
 for (const id of ["minecraft:iron_sword", "minecraft:iron_chestplate", "minecraft:cooked_beef", "minecraft:wooden_hoe", "minecraft:wheat_seeds"]) claudeEnt.inv.addItem(new ItemStack(id, 1));
 r = await tool("equip", { bot: "Claude" });
 check("equip best gear", r.data.ok === true && r.data.data.attack_damage === 8 && r.data.data.armor_points === 6, r.data.msg);
@@ -298,8 +298,28 @@ check("chat: 别捡 doesn't make it pick up", rocks.isValid && away.isValid, log
 fake.fire("chat", { sender: nini, message: "Claude 捡起来" }); await sleep(100);
 rocks.remove(); away.remove(); await tool("stop", { bot: "Claude" });
 
+// one body, nothing lost: death, a body left behind, two bodies
+const body = () => W.getEntities({ type: "aic:companion" }).filter((x) => x.nameTag === "Claude");
+const lyingAround = (id) => W.getEntities({ type: "minecraft:item" }).filter((x) => x.itemStack.typeId === id).length;
+const fill = (e) => { e.inv = new e.inv.constructor(27); e.inv.addItem(new ItemStack("minecraft:lapis_lazuli", 57)); e.setDynamicProperty("aic_equip", JSON.stringify({ chest: "minecraft:iron_chestplate", wear: { chest: 7 } })); };
+const okBag = async () => { const x = await comp("Claude"); return x.inventory["minecraft:lapis_lazuli"] === 57 && x.equipment.chest === "minecraft:iron_chestplate"; };
+let me = body()[0]; me.hp = 40; fill(me); await sleep(900);
+me.applyDamage(99); await sleep(100);
+check("body: dies, nothing left on the ground", body().length === 0 && lyingAround("minecraft:lapis_lazuli") === 0);
+await tool("spawn_companion", { bot: "Claude", near_player: "妮妮" }); await sleep(1100); me = body()[0];
+check("body: everything back after death, gear too", await okBag());
+W.entities.delete(me.id); await sleep(100); // unloaded far away, not dead
+await tool("spawn_companion", { bot: "Claude", near_player: "妮妮" }); await sleep(1100);
+check("body: left behind = the new one has everything", body().length === 1 && body()[0] !== me && await okBag());
+W.entities.set(me.id, me); fake.fire("load", { entity: me }); await sleep(100);
+check("body: the old one goes away without doubling things", body().length === 1 && body()[0] !== me && !me.inv.slots.some(Boolean) && await okBag());
+const twin = W.spawnEntity("aic:companion", { ...body()[0].location }); twin.nameTag = "Claude"; twin.inv.addItem(new ItemStack("minecraft:emerald", 4)); await sleep(1200);
+check("body: two bodies become one with both bags", body().length === 1 && (await comp("Claude")).inventory["minecraft:emerald"] === 4 && await okBag());
+await tool("unequip", { bot: "Claude" });
+await tool("stop", { bot: "Claude" });
+
 // swimming: no boats around
-b1.remove(); claudeEnt.inv = new claudeEnt.inv.constructor(27); claudeEnt.hp = 40;
+claudeEnt = body()[0]; b1.remove(); claudeEnt.inv = new claudeEnt.inv.constructor(27); claudeEnt.hp = 40;
 nini.location = { x: 150, y: 63.2, z: 10 }; claudeEnt.location = { x: 170, y: 63.2, z: 10 };
 await tool("follow_player", { bot: "Claude", player: "妮妮" });
 await sleep(1800);

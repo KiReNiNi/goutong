@@ -47,8 +47,8 @@ function applySkin(e) {
 // Re-attach to companions that already exist after a server restart.
 function rediscover() {
   for (const e of dim().getEntities({ type: "aic:companion" })) {
-    if (e.nameTag && !bots.has(e.nameTag)) bots.set(e.nameTag, { id: e.id, mode: "idle" });
-    applySkin(e);
+    claimBody(e);
+    if (alive(e)) applySkin(e);
   }
   for (const w of dim().getEntities({ type: "aic:waypoint" })) {
     if (![...bots.values()].some((b) => b.waypointId === w.id)) safe(() => w.remove());
@@ -124,11 +124,11 @@ function giveWay(name, e, p) { // hop to the nearest free spot a few blocks from
   const b = bots.get(name), d = e.dimension, now = system.currentTick;
   if (!b || ridingBoat(e) || now - (b.wayAt ?? -99) < 10) return false;
   b.wayAt = now;
-  const spots = [];
+  const spots = [], floors = inTightSpot(p) ? 8 : 1; // indoors: stay on this floor
   for (let dx = -6; dx <= 6; dx++) for (let dz = -6; dz <= 6; dz++) {
     const h = Math.hypot(dx, dz); if (h < 2 || h > 6) continue;
     const s = standableNear(d, { x: p.location.x + dx, y: p.location.y, z: p.location.z + dz });
-    if (!s || Math.abs(s.y - p.location.y) > 8 || flat(s, p.location) < 2) continue;
+    if (!s || Math.abs(s.y - p.location.y) > floors || flat(s, p.location) < 2) continue;
     const lava = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, c]) => (safe(() => d.getBlock({ x: s.x + a, y: s.y, z: s.z + c })?.typeId) ?? "").includes("lava"));
     if (!lava) spots.push([h + Math.abs(s.y - p.location.y) * 1.5, s]);
   }
@@ -186,7 +186,8 @@ function unstick(name, e, target, stuck) {
 // ---------- commands from the AI ----------
 const handlers = {
   spawn(c) {
-    if (botEntity(c.bot)) return [true, `${c.bot} is already in the world`];
+    if (!botEntity(c.bot)) safe(rediscover);
+    if (botEntity(c.bot)) return [true, `${c.bot} is already in the world`, { location: round(botEntity(c.bot).location) }];
     let loc, where;
     if (typeof c.args.x === "number" && typeof c.args.z === "number") {
       loc = { x: c.args.x + 0.5, y: c.args.y ?? 200, z: c.args.z + 0.5 };
@@ -203,7 +204,8 @@ const handlers = {
     bots.set(c.bot, { id: e.id, mode: where.startsWith("next to") ? "follow" : "idle", followName: where.startsWith("next to") ? where.slice(8) : undefined });
     world.sendMessage(`§d${c.bot}§r joined the world`);
     const back = safe(() => restoreBag(c.bot, e)) ?? 0;
-    return [true, `Spawned ${c.bot} ${where}${back ? ` (got back ${back} items kept from last death)` : ""}`, { location: round(loc), inventory: inventorySummary(e) }];
+    saveBody(c.bot, e);
+    return [true, `Spawned ${c.bot} ${where}${back ? ` (got back ${back} items I had before)` : ""}`, { location: round(loc), inventory: inventorySummary(e) }];
   },
   say(c) {
     world.sendMessage(`<§d${c.bot}§r> ${String(c.args.text).slice(0, 300)}`);
@@ -571,6 +573,8 @@ const RECIPES = {
   shield: { needs: [[isPlanks, 6], [eq("iron_ingot"), 1]] },
   bowl: { needs: [[isPlanks, 3]], makes: 4 },
   ladder: { needs: [[eq("stick"), 7]], makes: 3 },
+  iron_door: { needs: [[eq("iron_ingot"), 6]], makes: 3 }, wooden_door: { needs: [[(id) => id === "minecraft:oak_planks", 6]], makes: 3 }, stone_button: { needs: [[eq("stone"), 1]] },
+  lever: { needs: [[eq("cobblestone"), 1], [eq("stick"), 1]] }, stone_pressure_plate: { needs: [[eq("stone"), 2]] },
   ...toolSet("wooden", isPlanks), ...toolSet("stone", isStoneMat),
   ...toolSet("iron", eq("iron_ingot")), ...toolSet("diamond", eq("diamond"), isSteelRod),
   // no diamond armor here: this add-on wants hides for it too, and the exact recipe isn't known yet
@@ -1677,18 +1681,51 @@ function rememberBag(name, e) {
   const b = bots.get(name);
   if (b) b.keep = { items: bagList(e), equip: getEquip(e) };
 }
+// One companion = one body. The world remembers which body is the real one and what it carries, so a restart,
+// or a new body made while the old one is somewhere unloaded, never loses or doubles anything.
+function savedBody(name) { try { return JSON.parse(world.getDynamicProperty(`aic_body_${name}`) ?? "null"); } catch { return null; } }
+function saveBody(name, e) {
+  rememberBag(name, e);
+  const b = bots.get(name), s = JSON.stringify({ id: e.id, ...b.keep });
+  if (s !== b.savedBody) { safe(() => world.setDynamicProperty(`aic_body_${name}`, s)); b.savedBody = s; }
+}
+function oldBodies() { try { return JSON.parse(world.getDynamicProperty("aic_old_bodies") ?? "[]"); } catch { return []; } }
+function claimBody(e) {
+  const name = e.nameTag; if (!name) return;
+  if (oldBodies().includes(e.id)) { // its things already moved to the new body
+    const inv = container(e); for (let i = 0; inv && i < inv.size; i++) inv.setItem(i, undefined);
+    e.remove(); return;
+  }
+  const b = bots.get(name), cur = botEntity(name);
+  if (cur?.id === e.id) return;
+  if (!cur) {
+    const p = world.getAllPlayers()[0];
+    if (b) b.id = e.id; else bots.set(name, { id: e.id, mode: p ? "follow" : "idle", followName: p?.name });
+    rememberBag(name, e); return;
+  }
+  // two bodies: put everything together on the one in use
+  const give = (st) => { const left = st && container(cur).addItem(st); if (left) cur.dimension.spawnItem(left, cur.location); };
+  const inv = container(e); for (let i = 0; inv && i < inv.size; i++) { const st = inv.getItem(i); if (st) { inv.setItem(i, undefined); give(st); } }
+  for (const sl of ["head", "chest", "legs", "feet", "weapon"]) { const st = takeOff(e, sl); if (st) { if (getEquip(cur)[sl]) give(st); else putOn(cur, sl, st); } }
+  e.remove(); saveBody(name, cur);
+}
+safe(() => world.afterEvents.entityLoad.subscribe((ev) => { if (ev.entity?.typeId === "aic:companion") safe(() => claimBody(ev.entity)); }));
+function saveBodies() { for (const name of bots.keys()) { const e = botEntity(name); if (e && (safe(() => e.getComponent("minecraft:health").currentValue) ?? 0) > 0) saveBody(name, e); } }
 safe(() => world.afterEvents.entityDie.subscribe((ev) => {
   const e = ev.deadEntity;
   if (e?.typeId !== "aic:companion") return;
   const name = safe(() => e.nameTag), b = bots.get(name);
-  if (!b?.keep) return;
+  if (b && b.id !== e.id && botEntity(name)) return; // not the body in use: its things just drop
+  const saved = savedBody(name), keep = (b?.id === e.id ? b.keep : undefined) ?? (saved?.id === e.id ? { items: saved.items, equip: saved.equip } : undefined);
+  if (!keep) return;
+  safe(() => world.setDynamicProperty(`aic_body_${name}`, undefined)); if (b) b.savedBody = undefined;
   const loc = safe(() => ({ ...e.location })), d = safe(() => e.dimension);
-  safe(() => world.setDynamicProperty(`aic_keep_${name}`, JSON.stringify(b.keep)));
+  safe(() => world.setDynamicProperty(`aic_keep_${name}`, JSON.stringify(keep)));
   event("died", name, `${name} died (things kept, they come back on respawn)`);
   // pick up its own drops so nothing is left lying around twice
   if (loc && d) system.runTimeout(() => {
     const want = {};
-    for (const [id, n] of b.keep.items) want[id] = (want[id] ?? 0) + n;
+    for (const [id, n] of keep.items) want[id] = (want[id] ?? 0) + n;
     for (const it of safe(() => d.getEntities({ location: loc, maxDistance: 4, type: "minecraft:item" })) ?? []) {
       const st = safe(() => it.getComponent("minecraft:item")?.itemStack);
       if (st && (want[st.typeId] ?? 0) >= st.amount) { want[st.typeId] -= st.amount; safe(() => it.remove()); }
@@ -1696,7 +1733,11 @@ safe(() => world.afterEvents.entityDie.subscribe((ev) => {
   }, 3);
 }));
 function restoreBag(name, e) {
-  const raw = safe(() => world.getDynamicProperty(`aic_keep_${name}`));
+  let raw = safe(() => world.getDynamicProperty(`aic_keep_${name}`));
+  const old = savedBody(name);
+  if (!raw && old && old.id !== e.id) { // not dead, just left behind somewhere: move in here, that body goes away when it shows up
+    raw = JSON.stringify(old); safe(() => world.setDynamicProperty("aic_old_bodies", JSON.stringify([...oldBodies(), old.id].slice(-30))));
+  }
   if (!raw) return 0;
   let k; try { k = JSON.parse(raw); } catch { return 0; }
   let n = 0;
@@ -1767,6 +1808,7 @@ async function sync() {
 
 system.runInterval(() => safe(rediscover), 100);
 system.runInterval(tickBots, 10);
+system.runInterval(() => safe(saveBodies), 40);
 system.runInterval(() => safe(keepClear), 5);
 system.runInterval(() => safe(row), 2);
 system.runInterval(() => safe(swim), 2);
