@@ -6,24 +6,33 @@
     "geometries": {
      "Array.geo": [
       "Geometry.default",
-      "Geometry.doudou"
+      "Geometry.doudou",
+      "Geometry.gpt"
      ]
     },
     "textures": {
      "Array.skin": [
       "Texture.default",
-      "Texture.doudou"
+      "Texture.doudou",
+      "Texture.gpt"
+     ]
+    },
+    "materials": {
+     "Array.mat": [
+      "Material.default",
+      "Material.default",
+      "Material.glow"
      ]
     }
    },
-   "geometry": "Array.geo[math.clamp(query.property('aic:skin'), 0, 1)]",
+   "geometry": "Array.geo[math.clamp(query.property('aic:skin'), 0, 2)]",
    "materials": [
     {
-     "*": "Material.default"
+     "*": "Array.mat[math.clamp(query.property('aic:skin'), 0, 2)]"
     }
    ],
    "textures": [
-    "Array.skin[math.clamp(query.property('aic:skin'), 0, 1)]"
+    "Array.skin[math.clamp(query.property('aic:skin'), 0, 2)]"
    ]
   }
  }

@@ -4,29 +4,35 @@
   "description": {
    "identifier": "aic:companion",
    "materials": {
-    "default": "entity_alphatest"
+    "default": "entity_alphatest",
+    "glow": "entity_emissive_alpha"
    },
    "textures": {
     "default": "textures/entity/steve",
-    "doudou": "textures/entity/doudou"
+    "doudou": "textures/entity/doudou",
+    "gpt": "textures/entity/gpt"
    },
    "geometry": {
     "default": "geometry.humanoid.custom",
-    "doudou": "geometry.aic.doudou"
+    "doudou": "geometry.aic.doudou",
+    "gpt": "geometry.aic.gpt"
    },
    "animations": {
     "walk": "animation.aic.walk",
     "look_at_target": "animation.humanoid.look_at_target.default",
     "doudou_walk": "animation.aic.doudou.walk",
-    "idle": "animation.aic.doudou.idle"
+    "idle": "animation.aic.doudou.idle",
+    "gpt_walk": "animation.aic.gpt.walk"
    },
    "scripts": {
     "pre_animation": [
-     "variable.tcos0 = math.cos(query.modified_distance_moved * 38.17) * math.clamp(query.modified_move_speed, 0, 1) * 57.3;"
+     "variable.tcos0 = math.cos(query.modified_distance_moved * 38.17) * math.clamp(query.modified_move_speed, 0, 1) * 57.3;",
+     "v.gpt_sin = math.sin(query.modified_distance_moved * 38.17) * math.clamp(query.modified_move_speed, 0, 1) * 57.3;",
+     "v.gpt_run = v.gpt_run + (math.clamp(query.modified_move_speed, 0, 1) - v.gpt_run) * 0.12;"
     ],
     "animate": [
      {
-      "walk": "!(query.property('aic:skin') == 1)"
+      "walk": "query.property('aic:skin') == 0"
      },
      "look_at_target",
      {
@@ -34,7 +40,14 @@
      },
      {
       "idle": "query.property('aic:skin') == 1"
+     },
+     {
+      "gpt_walk": "query.property('aic:skin') == 2"
      }
+    ],
+    "initialize": [
+     "v.gpt_run = 0.0;",
+     "v.gpt_sin = 0.0;"
     ]
    },
    "render_controllers": [

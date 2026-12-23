@@ -37,7 +37,7 @@ function playerByName(name) {
 function result(id, ok, msg, data) { pendingResults.push({ id, ok, msg, data }); }
 
 // Each AI's look (resource pack render controller picks model + texture by this property). 0 = Steve.
-const SKINS = { Claude: 1 };
+const SKINS = { Claude: 1, GPT: 2 };
 function applySkin(e) {
   const want = SKINS[e.nameTag] ?? 0;
   if (safe(() => e.getProperty("aic:skin")) !== want) safe(() => e.setProperty("aic:skin", want));
