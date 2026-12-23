@@ -35,6 +35,15 @@ python3 $BASE/repo/tools/nbt_le.py "$W/level.dat" >/dev/null 2>&1 || true
 echo "world: $LEVEL" >> $STATUS
 python3 $BASE/repo/tools/install_addons.py $BASE/repo $BASE/bds "$W" >> $STATUS 2>&1 || echo "install_addons failed" >> $STATUS
 
+# the companion script needs these modules; a missing one stops the whole script
+python3 - "$BASE/bds/config" <<'EOF' >> $STATUS 2>&1 || true
+import glob, json, sys
+for p in glob.glob(sys.argv[1] + "/*/permissions.json"):
+    d = json.load(open(p)); l = d.setdefault("allowed_modules", [])
+    if "@minecraft/server-ui" not in l:
+        l.append("@minecraft/server-ui"); json.dump(d, open(p, "w"), indent=2); print("allowed server-ui in", p)
+EOF
+
 # hard restart (the console pipe doesn't take "stop", and a leftover process can keep the port)
 systemctl stop mcai-bds || true
 pkill -9 -f bedrock_server || true

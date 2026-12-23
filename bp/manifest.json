@@ -51,6 +51,10 @@
       "version": "2.13.0-beta"
     },
     {
+      "module_name": "@minecraft/server-ui",
+      "version": "2.5.0-beta"
+    },
+    {
       "module_name": "@minecraft/server-net",
       "version": "1.0.0-beta"
     },

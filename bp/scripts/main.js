@@ -1,6 +1,7 @@
 // AI Companions — runs inside Bedrock Dedicated Server.
 // Every second it sends the world state to the bridge and receives commands back.
-import { world, system, ItemStack } from "@minecraft/server";
+import { world, system, ItemStack, EnchantmentType } from "@minecraft/server";
+import { ActionFormData } from "@minecraft/server-ui";
 import { http, HttpRequest, HttpRequestMethod, HttpHeader } from "@minecraft/server-net";
 import { variables, secrets } from "@minecraft/server-admin";
 
@@ -225,7 +226,7 @@ const handlers = {
     if (!seen.length) return [false, `No dropped ${type ?? "items"} within ${FETCH_LOOK} blocks`];
     if (ridingBoat(e)) { leaveBoat(c.bot, b, e); b.noBoatUntil = system.currentTick + 20 * 40; }
     if (b.task) result(b.task, false, "Cancelled: picking things up instead");
-    b.badItems = new Set(); startFetch(b, type); b.task = c.id;
+    b.badItems = new Set(); startFetch(b, type, type ?? "good"); b.task = c.id;
     return null;
   },
   mine_block(c) {
@@ -351,10 +352,9 @@ const handlers = {
   },
   unequip(c) {
     const e = botEntity(c.bot);
-    const q = getEquip(e), slots = c.args.slot && c.args.slot !== "all" ? [c.args.slot] : Object.keys(q).filter((k) => k !== "wear");
+    const q = getEquip(e), slots = c.args.slot && c.args.slot !== "all" ? [c.args.slot] : Object.keys(q).filter((k) => k !== "wear" && k !== "ench");
     const out = [];
-    for (const sl of slots) if (q[sl]) { container(e).addItem(makeStack(q[sl], q.wear?.[sl])); out.push(q[sl]); delete q[sl]; if (q.wear) delete q.wear[sl]; }
-    setEquip(e, q);
+    for (const sl of slots) if (q[sl]) { const left = container(e).addItem(takeOff(e, sl)); if (left) e.dimension.spawnItem(left, e.location); out.push(q[sl]); }
     return [true, out.length ? `Took off ${out.join(", ")} (now in my inventory)` : "Nothing to take off"];
   },
   eat(c) {
@@ -519,6 +519,12 @@ function toolSet(prefix, mat, rod = eq("stick")) {
     [prefix + "_hoe"]: { needs: [[mat, 2], [rod, 2]] },
   };
 }
+function armorSet(prefix, mat) { // same amounts as at a crafting table
+  return {
+    [prefix + "_helmet"]: { needs: [[mat, 5]] }, [prefix + "_chestplate"]: { needs: [[mat, 8]] },
+    [prefix + "_leggings"]: { needs: [[mat, 7]] }, [prefix + "_boots"]: { needs: [[mat, 4]] },
+  };
+}
 const RECIPES = {
   stick: { needs: [[isPlanks, 2]], makes: 4 },
   crafting_table: { needs: [[isPlanks, 4]] },
@@ -532,6 +538,8 @@ const RECIPES = {
   ladder: { needs: [[eq("stick"), 7]], makes: 3 },
   ...toolSet("wooden", isPlanks), ...toolSet("stone", isStoneMat),
   ...toolSet("iron", eq("iron_ingot")), ...toolSet("diamond", eq("diamond"), isSteelRod),
+  // no diamond armor here: this add-on wants hides for it too, and the exact recipe isn't known yet
+  ...armorSet("leather", eq("leather")), ...armorSet("copper", eq("copper_ingot")), ...armorSet("golden", eq("gold_ingot")), ...armorSet("iron", eq("iron_ingot")),
   steel_rod: { needs: [[isSteel, 3]], makes: 2, out: "5fs_br:steel_rod" }, steel_pickaxe: { needs: [[isSteel, 3], [isSteelRod, 2]], out: "5fs_br:steel_pickaxe" },
 };
 const COOK = {
@@ -625,7 +633,13 @@ function wearTool(name, e, block) { // one use off the tool that broke it; it ca
   d.damage += 1; inv.setItem(tool.slot, st);
 }
 // worn gear: what it is wearing or holding is stored as an id plus how much of it is used up
-function makeStack(id, damage) { const st = new ItemStack(id, 1), d = durabilityOf(st); if (d && damage) safe(() => { d.damage = Math.min(damage, d.maxDurability - 1); }); return st; }
+function makeStack(id, damage, ench) {
+  const st = new ItemStack(id, 1), d = durabilityOf(st);
+  if (d && damage) safe(() => { d.damage = Math.min(damage, d.maxDurability - 1); });
+  for (const [type, level] of ench ?? []) safe(() => st.getComponent("minecraft:enchantable").addEnchantment({ type: new EnchantmentType(type), level }));
+  return st;
+}
+function enchOf(st) { const l = safe(() => st.getComponent("minecraft:enchantable")?.getEnchantments()) ?? []; return l.length ? l.map((x) => [x.type.id, x.level]) : undefined; }
 function takeOne(e, id) { // the very item from the bag, wear and enchantments included
   const inv = container(e);
   for (let i = 0; inv && i < inv.size; i++) { const st = inv.getItem(i); if (st?.typeId === id && st.amount === 1) { inv.setItem(i, undefined); return st; } }
@@ -637,15 +651,15 @@ function wearGear(name, e, slots, n = 1) {
     if (!q[sl]) continue;
     const max = durabilityOf(new ItemStack(q[sl], 1))?.maxDurability; if (!max) continue;
     q.wear ??= {}; q.wear[sl] = (q.wear[sl] ?? 0) + n; changed = true;
-    if (q.wear[sl] >= max) { say(name, sl === "weapon" ? "我的剑砍断了！" : "我的护甲碎了一件！"); event("tool_broke", name, `${name}'s ${q[sl]} broke`); delete q[sl]; delete q.wear[sl]; }
+    if (q.wear[sl] >= max) { say(name, sl === "weapon" ? "我的剑砍断了！" : "我的护甲碎了一件！"); event("tool_broke", name, `${name}'s ${q[sl]} broke`); delete q[sl]; delete q.wear[sl]; if (q.ench) delete q.ench[sl]; }
   }
   if (changed) setEquip(e, q);
 }
 
-const WEAPON_DMG = { wooden: 6, golden: 6, stone: 7, copper: 7, iron: 8, diamond: 9, netherite: 10 };
+const WEAPON_DMG = { wooden: 6, golden: 6, stone: 7, copper: 7, iron: 8, steel: 8.5, diamond: 9, netherite: 10 };
 const ARMOR_PTS = {
   leather: [1, 3, 2, 1], golden: [2, 5, 3, 1], chainmail: [2, 5, 4, 1], copper: [2, 4, 3, 1],
-  iron: [2, 6, 5, 2], diamond: [3, 8, 6, 3], netherite: [3, 8, 6, 3], turtle: [2, 0, 0, 0],
+  iron: [2, 6, 5, 2], steel: [3, 7, 5, 2], diamond: [3, 8, 6, 3], netherite: [3, 8, 6, 3], turtle: [2, 0, 0, 0],
 };
 const ARMOR_SLOTS = { helmet: "head", chestplate: "chest", leggings: "legs", boots: "feet" };
 const SLOT_INDEX = { head: 0, chest: 1, legs: 2, feet: 3 };
@@ -659,7 +673,7 @@ function slotFor(id) {
 }
 function weaponDamage(id) {
   if (!id) return 5;
-  const n = id.replace(/^minecraft:/, "");
+  const n = id.replace(/^[^:]+:/, "");
   if (n === "trident") return 9; if (n === "mace") return 8;
   const m = n.match(/^([a-z]+)_(sword|axe)$/);
   return m ? (WEAPON_DMG[m[1]] ?? 6) + (m[2] === "axe" ? 1 : 0) : 5;
@@ -668,7 +682,7 @@ function armorPoints(q) {
   let pts = 0;
   for (const slot of ["head", "chest", "legs", "feet"]) {
     const id = q[slot]; if (!id) continue;
-    const n = id.replace(/^minecraft:/, "");
+    const n = id.replace(/^[^:]+:/, "");
     const mat = n === "turtle_helmet" ? "turtle" : n.split("_")[0];
     pts += (ARMOR_PTS[mat] ?? [1, 2, 2, 1])[SLOT_INDEX[slot]];
   }
@@ -685,10 +699,21 @@ function equipItem(e, id) {
   if (!slot) return [false, `${id} isn't a weapon or armor`];
   const st = takeOne(e, id);
   if (!st) return [false, `I don't have ${id}`];
-  const q = getEquip(e); q.wear ??= {};
-  if (q[slot]) container(e).addItem(makeStack(q[slot], q.wear[slot]));
-  q[slot] = id; q.wear[slot] = durabilityOf(st)?.damage ?? 0; setEquip(e, q);
+  const old = putOn(e, slot, st);
+  if (old) container(e).addItem(old);
   return [true, `Equipped ${id} (${slot})`];
+}
+function takeOff(e, slot) { // the piece it was wearing there, as an item
+  const q = getEquip(e); if (!q[slot]) return undefined;
+  const st = makeStack(q[slot], q.wear?.[slot], q.ench?.[slot]);
+  delete q[slot]; if (q.wear) delete q.wear[slot]; if (q.ench) delete q.ench[slot];
+  setEquip(e, q); return st;
+}
+function putOn(e, slot, st) { // returns what was there before
+  const old = takeOff(e, slot), q = getEquip(e), ench = enchOf(st);
+  q[slot] = st.typeId; (q.wear ??= {})[slot] = durabilityOf(st)?.damage ?? 0;
+  if (ench) (q.ench ??= {})[slot] = ench;
+  setEquip(e, q); return old;
 }
 function betterThan(id, cur, slot) {
   if (!cur) return true;
@@ -703,6 +728,71 @@ function equipBest(e) {
   }
   return done;
 }
+
+// ---------- the gear page: the player dresses the companion ----------
+// Tap it with armor in hand = it goes straight on. Sneak + tap (or say "Claude 装备栏") = page with all slots.
+const SLOT_NAMES = { head: "头盔", chest: "胸甲", legs: "护腿", feet: "靴子", weapon: "武器" };
+const itemName = (st) => (safe(() => st.localizationKey) ? { translate: st.localizationKey } : { text: st.typeId.replace(/^[^:]+:/, "") });
+function leftOf(st) { const d = durabilityOf(st); return d ? ` ${Math.max(1, Math.round((1 - d.damage / d.maxDurability) * 100))}%` : ""; }
+function handTo(player, st) {
+  if (!st) return;
+  const left = container(player).addItem(st);
+  if (left) markGiven(player.dimension.spawnItem(left, player.location));
+}
+// put on what lies in the player's slot i; what it wore before goes back into that same slot
+function dressFrom(player, name, i, id) {
+  const e = botEntity(name), inv = container(player), st = inv?.getItem(i), slot = st && slotFor(st.typeId);
+  if (!e || !slot || st.typeId !== id || dist(e.location, player.location) > 8) return false;
+  inv.setItem(i, putOn(e, slot, st));
+  return true;
+}
+async function showForm(player, form) { // right after chatting the screen is still busy for a moment
+  for (let i = 0; i < 20; i++) {
+    const r = await form.show(player);
+    if (r.cancelationReason !== "UserBusy") return r.canceled ? undefined : r.selection;
+    await new Promise((ok) => system.runTimeout(() => ok(), 10));
+  }
+}
+async function gearPage(player, name) {
+  for (;;) {
+    const e = botEntity(name); if (!e) return;
+    const q = getEquip(e), slots = Object.keys(SLOT_NAMES);
+    const form = new ActionFormData().title(`${name} 的装备栏`).body(`护甲值 ${armorPoints(q)}　攻击 ${attackDamage(e)}\n点一格来穿上或脱下`);
+    for (const sl of slots) {
+      const st = q[sl] && makeStack(q[sl], q.wear?.[sl]);
+      form.button(st ? { rawtext: [{ text: `${SLOT_NAMES[sl]}：` }, itemName(st), { text: leftOf(st) }] } : `${SLOT_NAMES[sl]}：空`);
+    }
+    const pick = await showForm(player, form);
+    if (pick === undefined) return;
+    await slotPage(player, name, slots[pick]);
+  }
+}
+async function slotPage(player, name, sl) {
+  const e = botEntity(name); if (!e) return;
+  const worn = getEquip(e)[sl], inv = container(player), acts = [];
+  const form = new ActionFormData().title(SLOT_NAMES[sl]);
+  if (worn) { form.button("脱下来还给我"); acts.push(() => { const now = botEntity(name); if (now && getEquip(now)[sl] === worn) handTo(player, takeOff(now, sl)); }); }
+  for (let i = 0; i < inv.size; i++) {
+    const st = inv.getItem(i); if (!st || slotFor(st.typeId) !== sl) continue;
+    form.button({ rawtext: [{ text: "穿上：" }, itemName(st), { text: leftOf(st) }] }); acts.push(() => dressFrom(player, name, i, st.typeId));
+  }
+  form.body(acts.length > (worn ? 1 : 0) ? "用你背包里的哪一件？" : "你背包里没有能放这一格的东西");
+  form.button("返回");
+  const pick = await showForm(player, form);
+  if (pick !== undefined) acts[pick]?.();
+}
+const lastTap = new Map(); // holding the button sends several taps
+safe(() => world.beforeEvents.playerInteractWithEntity.subscribe((ev) => {
+  const { player, target, itemStack } = ev;
+  if (target?.typeId !== "aic:companion") return;
+  const slot = itemStack && slotFor(itemStack.typeId), dress = slot && slot !== "weapon", page = !dress && player.isSneaking;
+  if (!dress && !page) return; // a normal tap still opens the bag
+  ev.cancel = true;
+  const now = system.currentTick; if (now - (lastTap.get(player.id) ?? -99) < 10) return;
+  lastTap.set(player.id, now);
+  const name = target.nameTag, i = player.selectedSlotIndex, id = itemStack?.typeId;
+  system.run(() => { if (!dress) gearPage(player, name).catch(() => {}); else if (dressFrom(player, name, i, id)) say(name, "穿上了，谢谢！"); });
+}));
 
 const FOOD = {
   cooked_beef: 8, cooked_porkchop: 8, pumpkin_pie: 8, rabbit_stew: 10, cooked_mutton: 6, cooked_chicken: 6, cooked_salmon: 6,
@@ -824,12 +914,37 @@ function takeItem(e, id, n) {
 }
 const given = new Set(); // things handed to a player: not mine to pick up again
 function markGiven(it) { if (it?.id) { given.add(it.id); if (given.size > 200) given.delete(given.values().next().value); } }
+// What a player throws: junk stays where it is; good things count as "for me" only when they land right next to me.
+const thrown = new Map(); // item entity id -> companion it was thrown to, or null
+const JUNK = /^((red_|small_|smooth_)?(stone|sand|rocks?)|cobblestone|cobbled_deepslate|deepslate|andesite|diorite|granite|tuff|calcite|(coarse_|rooted_)?dirt|gravel|netherrack|flint|rotten_flesh|poisonous_potato|spider_eye|deadbush|[a-z_]+_(seeds|sapling))$/;
+const isJunk = (id) => JUNK.test(id.replace(/^[^:]+:/, ""));
+safe(() => world.afterEvents.entityItemDrop.subscribe((ev) => {
+  if (ev.entity?.typeId !== "minecraft:player") return;
+  for (const it of ev.items) {
+    const id = it.id; thrown.set(id, null);
+    if (thrown.size > 300) thrown.delete(thrown.keys().next().value);
+    system.runTimeout(() => { // once it has landed
+      if (!alive(it)) return;
+      let best = 3.5;
+      for (const name of bots.keys()) { const e = botEntity(name), d = e && e.dimension.id === it.dimension.id ? dist(e.location, it.location) : 99; if (d <= best) { best = d; thrown.set(id, name); } }
+      const to = thrown.get(id), st = itemStackOf(it);
+      if (to && st && !isJunk(st.typeId)) collectItems(to); // take a gift right away, whatever it is doing
+    }, 15);
+  }
+}));
+function mayTake(name, it, st) {
+  if (given.has(it.id)) return false;
+  if (!thrown.has(it.id)) return true;
+  const b = bots.get(name), asked = b?.mode === "fetch" ? b.fetchAsked : undefined; // told to pick up: "all", or one item id
+  if (asked === "all" || asked === st.typeId) return true;
+  return !isJunk(st.typeId) && (asked === "good" || thrown.get(it.id) === name);
+}
 function collectItems(name) {
   const e = botEntity(name);
   if (!e) return;
   for (const it of e.dimension.getEntities({ location: e.location, maxDistance: 6, type: "minecraft:item" })) {
     const stack = it.getComponent("minecraft:item")?.itemStack;
-    if (!stack || given.has(it.id)) continue;
+    if (!stack || !mayTake(name, it, stack)) continue;
     const left = container(e)?.addItem(stack), loc = { ...it.location };
     if (!left) safe(() => it.remove());
     else if (left.amount < stack.amount) { safe(() => it.remove()); safe(() => e.dimension.spawnItem(left, loc)); }
@@ -1272,7 +1387,7 @@ function droppedItems(d, loc, r) {
 }
 function hasRoom(e, st) { const inv = container(e); for (let i = 0; i < inv.size; i++) { const s = inv.getItem(i); if (!s || (s.typeId === st.typeId && s.amount < 64)) return true; } return false; }
 function nextItem(b, e, r) {
-  return droppedItems(e.dimension, e.location, r).find((i) => { const st = itemStackOf(i); return !given.has(i.id) && !b.badItems?.has(i.id) && (!b.fetchType || st.typeId === b.fetchType) && hasRoom(e, st); });
+  return droppedItems(e.dimension, e.location, r).find((i) => { const st = itemStackOf(i); return mayTake(e.nameTag, i, st) && !b.badItems?.has(i.id) && (!b.fetchType || st.typeId === b.fetchType) && hasRoom(e, st); });
 }
 function endFetch(name, b, why) {
   if (b.task) { const got = b.fetched ?? {}, n = Object.keys(got).length; result(b.task, n > 0, n ? `Picked up ${Object.entries(got).map(([k, v]) => `${v} ${k}`).join(", ")}${why ? ` (${why})` : ""}` : `Got nothing: ${why || "nothing within reach"}`); b.task = undefined; }
@@ -1301,7 +1416,7 @@ function fetchTick(name, b, e) {
   b.lastPos = { ...e.location };
   unstick(name, e, it.location, b.stuck);
 }
-function startFetch(b, type) { b.mode = "fetch"; b.auto = false; b.job = null; b.fetchId = undefined; b.fetchType = type; b.fetched = {}; b.fetchSince = system.currentTick; b.stuck = 0; }
+function startFetch(b, type, asked) { b.fetchAsked = asked; b.mode = "fetch"; b.auto = false; b.job = null; b.fetchId = undefined; b.fetchType = type; b.fetched = {}; b.fetchSince = system.currentTick; b.stuck = 0; }
 
 // ---------- per-tick behaviour ----------
 function tickBots() {
@@ -1490,7 +1605,13 @@ function quickChatCommand(player, msg) {
     if (!msg.toLowerCase().includes(name.toLowerCase())) continue;
     if (/给我|交出来|东西给|give me/i.test(msg)) { giveAllTo(name, player); }
     else if (/自己玩|干活|去忙|随便玩|自由|work|go play/i.test(msg)) { b.life = true; b.followUntil = 0; b.job = null; b.mode = "follow"; b.followName = player.name; world.sendMessage(`<§d${name}§r> 好，我在附近找点事做。`); }
-    else if (/捡|pick up/i.test(msg)) { const e = botEntity(name); b.badItems = new Set(); if (e && nextItem(b, e, FETCH_LOOK)) { if (ridingBoat(e)) { leaveBoat(name, b, e); b.noBoatUntil = system.currentTick + 20 * 40; } b.life = true; b.followName = player.name; startFetch(b); world.sendMessage(`<§d${name}§r> 我去捡！`); } else world.sendMessage(`<§d${name}§r> 附近没看到掉的东西。`); }
+    else if (/装备栏|护甲栏|盔甲栏|穿装备|gear/i.test(msg)) { system.run(() => { gearPage(player, name).catch(() => {}); }); }
+    else if (/(别|不要|不许|不用)[^，。,]{0,6}捡|don't pick/i.test(msg)) {
+      const e = botEntity(name); if (e) for (const it of droppedItems(e.dimension, e.location, FETCH_LOOK)) markGiven(it);
+      if (b.mode === "fetch") endFetch(name, b, "told not to");
+      world.sendMessage(`<§d${name}§r> 好，地上这些我不捡。`);
+    }
+    else if (/捡|pick up/i.test(msg)) { const e = botEntity(name); const was = b.mode; b.badItems = new Set(); b.mode = "fetch"; b.fetchType = undefined; b.fetchAsked = "all"; if (e && nextItem(b, e, FETCH_LOOK)) { if (ridingBoat(e)) { leaveBoat(name, b, e); b.noBoatUntil = system.currentTick + 20 * 40; } b.life = true; b.followName = player.name; startFetch(b, undefined, "all"); world.sendMessage(`<§d${name}§r> 我去捡！`); } else { b.mode = was; world.sendMessage(`<§d${name}§r> 附近没看到掉的东西。`); } }
     else if (/下船|get off|get out/i.test(msg)) { const e = botEntity(name); if (e && leaveBoat(name, b, e)) { b.noBoatUntil = system.currentTick + 20 * 60; world.sendMessage(`<§d${name}§r> 下来了。`); } }
     else if (/上船|坐船|get in|board/i.test(msg)) {
       const e = botEntity(name); if (!e) continue;
@@ -1511,7 +1632,7 @@ function quickChatCommand(player, msg) {
 function bagList(e) {
   const inv = container(e), out = [];
   if (!inv) return out;
-  for (let i = 0; i < inv.size; i++) { const s = inv.getItem(i); if (s) out.push([s.typeId, s.amount, durabilityOf(s)?.damage ?? 0]); }
+  for (let i = 0; i < inv.size; i++) { const s = inv.getItem(i); if (s) out.push([s.typeId, s.amount, durabilityOf(s)?.damage ?? 0, enchOf(s)]); }
   return out;
 }
 function rememberBag(name, e) {
@@ -1541,7 +1662,7 @@ function restoreBag(name, e) {
   if (!raw) return 0;
   let k; try { k = JSON.parse(raw); } catch { return 0; }
   let n = 0;
-  for (const [id, amt, dmg] of k.items ?? []) { if (safe(() => (dmg ? container(e).addItem(makeStack(id, dmg)) : giveItem(e, id, amt))) !== null) n += amt; }
+  for (const [id, amt, dmg, ench] of k.items ?? []) { if (safe(() => (dmg || ench ? container(e).addItem(makeStack(id, dmg, ench)) : giveItem(e, id, amt))) !== null) n += amt; }
   if (k.equip) setEquip(e, k.equip);
   safe(() => world.setDynamicProperty(`aic_keep_${name}`, undefined));
   return n;

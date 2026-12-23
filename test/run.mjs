@@ -223,6 +223,61 @@ claudeEnt.inv.addItem(new ItemStack("minecraft:diamond", 3)); claudeEnt.inv.addI
 r = await tool("craft", { bot: "Claude", item: "diamond_pickaxe" });
 check("rules: diamond pickaxe needs steel rods", r.data.ok === false, r.data.msg);
 
+// armor: making it, being dressed by the player, the gear page
+const { ui } = await import("@minecraft/server-ui");
+nini.location = { x: 62, y: 64, z: 62 }; claudeEnt.location = { x: 61, y: 64, z: 62 }; await tool("stop", { bot: "Claude" });
+claudeEnt.inv = new claudeEnt.inv.constructor(27);
+claudeEnt.inv.addItem(new ItemStack("minecraft:copper_ingot", 12));
+r = await tool("craft", { bot: "Claude", item: "copper_chestplate" });
+check("armor: needs a crafting table", r.data.ok === false, r.data.msg);
+claudeEnt.inv.addItem(new ItemStack("minecraft:crafting_table", 1));
+r = await tool("craft", { bot: "Claude", item: "copper_chestplate" });
+check("armor: makes a copper chestplate from 8", r.data.ok === true && r.data.data.inventory["minecraft:copper_ingot"] === 4, r.data.msg);
+r = await tool("craft", { bot: "Claude", item: "copper_helmet" });
+check("armor: not enough for a helmet", r.data.ok === false, r.data.msg);
+r = await tool("craft", { bot: "Claude", item: "diamond_chestplate" });
+check("armor: no cheap diamond armor", r.data.ok === false, r.data.msg.slice(0, 60));
+await tool("equip", { bot: "Claude" });
+const gear = () => JSON.parse(claudeEnt.getDynamicProperty("aic_equip")), hand = new ItemStack("minecraft:iron_chestplate", 1, 40);
+hand.ench = [{ type: { id: "protection" }, level: 2 }]; nini.inv.setItem(0, hand);
+const tap = () => fake.fire("tap", { player: nini, target: claudeEnt, itemStack: nini.inv.getItem(nini.selectedSlotIndex), cancel: false });
+let ev = tap(); tap(); await sleep(100);
+check("armor: tap with a chestplate puts it on", ev.cancel && gear().chest === "minecraft:iron_chestplate" && gear().wear.chest === 40, JSON.stringify(gear()));
+check("armor: the old one goes back to her hand", nini.inv.getItem(0)?.typeId === "minecraft:copper_chestplate", nini.inv.getItem(0)?.typeId);
+nini.inv.setItem(0, undefined); await sleep(150);
+check("armor: a normal tap still opens the bag", tap().cancel === false);
+nini.inv.setItem(0, new ItemStack("minecraft:iron_sword", 1)); await sleep(150);
+check("armor: tapping with a sword doesn't give it away", tap().cancel === false && nini.inv.getItem(0)?.typeId === "minecraft:iron_sword");
+nini.inv.setItem(3, new ItemStack("minecraft:iron_boots", 1)); nini.isSneaking = true;
+ui.answers = ["胸甲", "脱下来", "靴子", "穿上", null]; ev = tap(); await sleep(200);
+const got = nini.inv.slots.find((x) => x?.typeId === "minecraft:iron_chestplate");
+check("gear page: takes the chestplate off, enchantment and wear kept", ev.cancel && !gear().chest && got?.dmg === 40 && got?.ench?.[0]?.type.id === "protection" && got.ench[0].level === 2, JSON.stringify(got));
+check("gear page: puts boots on", gear().feet === "minecraft:iron_boots" && !nini.inv.getItem(3), JSON.stringify(ui.shown.at(-1)));
+nini.isSneaking = false; ui.shown = []; ui.answers = ["busy", "busy", null];
+fake.fire("chat", { sender: nini, message: "Claude 装备栏" }); await sleep(500);
+check("gear page: opens from chat once the screen is free", ui.shown.length === 3, String(ui.shown.length));
+await tool("unequip", { bot: "Claude" });
+check("unequip still works", !gear().feet && claudeEnt.inv.slots.some((x) => x?.typeId === "minecraft:iron_boots"));
+
+// what she throws away stays there; what she throws to it is taken
+claudeEnt.inv = new claudeEnt.inv.constructor(27); nini.inv = new nini.inv.constructor(36);
+fake.fire("chat", { sender: nini, message: "Claude 干活" });
+const at2 = (dx) => ({ x: claudeEnt.location.x + dx, y: 64, z: claudeEnt.location.z });
+const junk = fake.toss(nini, new ItemStack("minecraft:cobblestone", 9), at2(1)), rocks = fake.toss(nini, new ItemStack("5fs_br:small_rocks", 5), at2(1));
+const gift = fake.toss(nini, new ItemStack("minecraft:iron_helmet", 1), at2(1)), away = fake.toss(nini, new ItemStack("minecraft:emerald", 1), at2(5.5));
+const loot = W.spawnItem(new ItemStack("minecraft:bone", 1), at2(1));
+await sleep(600);
+check("throwing: junk is left alone", junk.isValid && rocks.isValid);
+check("throwing: a gift at its feet is taken", !gift.isValid);
+check("throwing: good things thrown elsewhere are left alone", away.isValid);
+check("throwing: normal loot is still picked up", !loot.isValid);
+r = await tool("pick_up", { bot: "Claude", item: "cobblestone" });
+check("throwing: named junk can be fetched", r.data.ok === true && !junk.isValid && rocks.isValid, r.data.msg);
+fake.fire("chat", { sender: nini, message: "Claude 别捡了" }); await sleep(800);
+check("chat: 别捡 doesn't make it pick up", rocks.isValid && away.isValid, log.at(-1));
+fake.fire("chat", { sender: nini, message: "Claude 捡起来" }); await sleep(100);
+rocks.remove(); away.remove(); await tool("stop", { bot: "Claude" });
+
 // swimming: no boats around
 b1.remove(); claudeEnt.inv = new claudeEnt.inv.constructor(27); claudeEnt.hp = 40;
 nini.location = { x: 150, y: 63.2, z: 10 }; claudeEnt.location = { x: 170, y: 63.2, z: 10 };
