@@ -41,7 +41,7 @@ const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabiliti
 check("MCP initialize", init.serverInfo?.name === "minecraft-ai-companions");
 await fetch(MCP, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) }).then((r) => check("notification returns 202", r.status === 202));
 const list = await rpc("tools/list", {});
-check("tools/list", list.tools.length === 26, list.tools.map((t) => t.name).join(", "));
+check("tools/list", list.tools.length === 27, list.tools.map((t) => t.name).join(", "));
 
 await sleep(600);
 const s0 = await state();
@@ -298,6 +298,14 @@ check("chat: 别捡 doesn't make it pick up", rocks.isValid && away.isValid, log
 fake.fire("chat", { sender: nini, message: "Claude 捡起来" }); await sleep(100);
 rocks.remove(); away.remove(); await tool("stop", { bot: "Claude" });
 
+{ // throwing junk away
+  const e = [...W.entities.values()].find((x) => x.nameTag === "Claude"); e.inv = new e.inv.constructor(27);
+  for (const [id, n] of [["tuff", 64], ["leaf_litter", 4], ["emerald", 4]]) e.inv.addItem(new ItemStack("minecraft:" + id, n));
+  r = await tool("drop", { bot: "Claude", item: "junk" }); fake.fire("chat", { sender: nini, message: "Claude 干活" }); await sleep(1000);
+  const x = (await comp("Claude")).inventory;
+  check("drop: junk is gone and stays gone, emeralds stay", r.data.ok === true && !x["minecraft:tuff"] && !x["minecraft:leaf_litter"] && x["minecraft:emerald"] === 4, JSON.stringify(x));
+  await tool("stop", { bot: "Claude" });
+}
 // one body, nothing lost: death, a body left behind, two bodies
 const body = () => W.getEntities({ type: "aic:companion" }).filter((x) => x.nameTag === "Claude");
 const lyingAround = (id) => W.getEntities({ type: "minecraft:item" }).filter((x) => x.itemStack.typeId === id).length;

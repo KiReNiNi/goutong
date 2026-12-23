@@ -344,6 +344,18 @@ const handlers = {
     markGiven(p.dimension.spawnItem(one ?? new ItemStack(id, n), p.location));
     return [true, `Gave ${n} ${id} to ${p.name}`];
   },
+  drop(c) { // throw things away onto the ground where it stands, never picked up again
+    const e = botEntity(c.bot), inv = container(e), want = String(c.args.item).replace(/^(?!.*:)/, "minecraft:");
+    let left = Math.max(1, c.args.count ?? 9999), n = 0;
+    const yaw = (Math.random() * Math.PI * 2), at = { x: e.location.x + Math.cos(yaw), y: e.location.y + 0.5, z: e.location.z + Math.sin(yaw) };
+    for (let i = 0; i < inv.size && left > 0; i++) {
+      const st = inv.getItem(i); if (!st || !(c.args.item === "junk" ? isJunk(st.typeId) : st.typeId === want)) continue;
+      const k = Math.min(left, st.amount), out = st.clone(); out.amount = k;
+      if (k === st.amount) inv.setItem(i, undefined); else { st.amount -= k; inv.setItem(i, st); }
+      markGiven(e.dimension.spawnItem(out, at)); left -= k; n += k;
+    }
+    return [n > 0, n ? `Threw away ${n} item(s)` : `I have no ${c.args.item}`, { inventory: inventorySummary(e) }];
+  },
   craft(c) {
     const e = botEntity(c.bot);
     const times = Math.max(1, Math.min(64, c.args.times ?? 1));
@@ -957,7 +969,7 @@ const given = new Set(); // things handed to a player: not mine to pick up again
 function markGiven(it) { if (it?.id) { given.add(it.id); if (given.size > 200) given.delete(given.values().next().value); } }
 // What a player throws: junk stays where it is; good things count as "for me" only when they land right next to me.
 const thrown = new Map(); // item entity id -> companion it was thrown to, or null
-const JUNK = /^((red_|small_|smooth_)?(stone|sand|rocks?)|cobblestone|cobbled_deepslate|deepslate|andesite|diorite|granite|tuff|calcite|(coarse_|rooted_)?dirt|gravel|netherrack|flint|rotten_flesh|poisonous_potato|spider_eye|deadbush|[a-z_]+_(seeds|sapling))$/;
+const JUNK = /^((red_|small_|smooth_)?(stone|sand|rocks?)|cobblestone|cobbled_deepslate|deepslate|andesite|diorite|granite|tuff|calcite|(coarse_|rooted_)?dirt|gravel|netherrack|flint|rotten_flesh|poisonous_potato|spider_eye|leaf_litter|packed_mud|deadbush|[a-z_]+_(seeds|sapling))$/;
 const isJunk = (id) => JUNK.test(id.replace(/^[^:]+:/, ""));
 safe(() => world.afterEvents.entityItemDrop.subscribe((ev) => {
   if (ev.entity?.typeId !== "minecraft:player") return;
