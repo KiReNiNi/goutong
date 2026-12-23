@@ -248,11 +248,31 @@ nini.inv.setItem(0, undefined); await sleep(150);
 check("armor: a normal tap still opens the bag", tap().cancel === false);
 nini.inv.setItem(0, new ItemStack("minecraft:iron_sword", 1)); await sleep(150);
 check("armor: tapping with a sword doesn't give it away", tap().cancel === false && nini.inv.getItem(0)?.typeId === "minecraft:iron_sword");
-nini.inv.setItem(3, new ItemStack("minecraft:iron_boots", 1)); nini.isSneaking = true;
+nini.inv.setItem(0, undefined); nini.inv.setItem(3, new ItemStack("minecraft:iron_boots", 1)); nini.isSneaking = true;
 ui.answers = ["胸甲", "脱下来", "靴子", "穿上", null]; ev = tap(); await sleep(200);
 const got = nini.inv.slots.find((x) => x?.typeId === "minecraft:iron_chestplate");
 check("gear page: takes the chestplate off, enchantment and wear kept", ev.cancel && !gear().chest && got?.dmg === 40 && got?.ench?.[0]?.type.id === "protection" && got.ench[0].level === 2, JSON.stringify(got));
 check("gear page: puts boots on", gear().feet === "minecraft:iron_boots" && !nini.inv.getItem(3), JSON.stringify(ui.shown.at(-1)));
+// building: never a page, it moves out of the way instead
+ui.shown = []; nini.inv.setItem(0, new ItemStack("minecraft:cobblestone", 9));
+for (const sneak of [true, false]) {
+  nini.isSneaking = sneak; claudeEnt.location = { x: nini.location.x + 1.2, y: 64, z: nini.location.z }; await sleep(150);
+  ev = tap(); await sleep(60);
+  check(`building: tap with a block (sneaking ${sneak}) = no page, steps aside`, ev.cancel && !ui.shown.length && gap() >= 2, `gap ${gap().toFixed(1)}`);
+}
+claudeEnt.location = { ...nini.location }; await sleep(150);
+check("in the way: doesn't stand on her", gap() >= 2 && gap() < 8, `gap ${gap().toFixed(1)}`);
+{ // she digs a shaft 4 deep: it waits outside, and leaves when it lands in it
+  const px = 80, pz = 80, was = { ...nini.location };
+  for (let y = 60; y <= 63; y++) W.blocks.set(`${px},${y},${pz}`, "minecraft:air");
+  claudeEnt.location = { x: px + 3.5, y: 64, z: pz + 0.5 }; nini.location = { x: px + 0.5, y: 60, z: pz + 0.5 };
+  await tool("follow_player", { bot: "Claude", player: "妮妮" }); await sleep(900);
+  check("shaft: waits outside", claudeEnt.location.y >= 63.9 && gap() > 1.6, `gap ${gap().toFixed(1)} y ${claudeEnt.location.y}`);
+  claudeEnt.location = { x: px + 0.5, y: 62, z: pz + 0.5 }; await sleep(200);
+  check("shaft: gets out when it lands in it", claudeEnt.location.y >= 63.9 && gap() > 1.6, `gap ${gap().toFixed(1)} y ${claudeEnt.location.y}`);
+  await tool("stop", { bot: "Claude" }); nini.location = was; claudeEnt.location = { x: was.x - 3, y: 64, z: was.z };
+}
+nini.inv.setItem(0, undefined);
 nini.isSneaking = false; ui.shown = []; ui.answers = ["busy", "busy", null];
 fake.fire("chat", { sender: nini, message: "Claude 装备栏" }); await sleep(500);
 check("gear page: opens from chat once the screen is free", ui.shown.length === 3, String(ui.shown.length));

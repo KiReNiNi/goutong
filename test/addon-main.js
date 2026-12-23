@@ -1,6 +1,6 @@
 // AI Companions — runs inside Bedrock Dedicated Server.
 // Every second it sends the world state to the bridge and receives commands back.
-import { world, system, ItemStack, EnchantmentType } from "@minecraft/server";
+import { world, system, ItemStack, EnchantmentType, BlockTypes } from "@minecraft/server";
 import { ActionFormData } from "@minecraft/server-ui";
 import { http, HttpRequest, HttpRequestMethod, HttpHeader } from "@minecraft/server-net";
 import { variables, secrets } from "@minecraft/server-admin";
@@ -107,6 +107,41 @@ function nextLeg(e, target) {
   if (d <= LEG) return target;
   const p = { x: e.location.x + (dx / d) * LEG, y: e.location.y, z: e.location.z + (dz / d) * LEG };
   return standableNear(e.dimension, p) ?? target;
+}
+
+// ---------- not being in the way: out of the player's hole, off the block they stand on ----------
+const flat = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+function inTightSpot(p) { // a pit or shaft: at most one side open next to them
+  const d = p.dimension, x = Math.floor(p.location.x), y = Math.floor(p.location.y + 0.2), z = Math.floor(p.location.z);
+  const open = (a, b) => [0, 1].every((h) => PASSABLE(safe(() => d.getBlock({ x: a, y: y + h, z: b })?.typeId) ?? "x") || WATERY(safe(() => d.getBlock({ x: a, y: y + h, z: b })?.typeId) ?? "x"));
+  return [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([a, b]) => open(x + a, z + b)).length <= 1;
+}
+function inTheWay(e, p) {
+  const h = flat(e.location, p.location), dy = Math.abs(e.location.y - p.location.y);
+  return (h < 1 && dy < 2.2) || (h < 1.6 && dy < 6 && inTightSpot(p));
+}
+function giveWay(name, e, p) { // hop to the nearest free spot a few blocks from the player
+  const b = bots.get(name), d = e.dimension, now = system.currentTick;
+  if (!b || ridingBoat(e) || now - (b.wayAt ?? -99) < 10) return false;
+  b.wayAt = now;
+  const spots = [];
+  for (let dx = -6; dx <= 6; dx++) for (let dz = -6; dz <= 6; dz++) {
+    const h = Math.hypot(dx, dz); if (h < 2 || h > 6) continue;
+    const s = standableNear(d, { x: p.location.x + dx, y: p.location.y, z: p.location.z + dz });
+    if (!s || Math.abs(s.y - p.location.y) > 8 || flat(s, p.location) < 2) continue;
+    const lava = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, c]) => (safe(() => d.getBlock({ x: s.x + a, y: s.y, z: s.z + c })?.typeId) ?? "").includes("lava"));
+    if (!lava) spots.push([h + Math.abs(s.y - p.location.y) * 1.5, s]);
+  }
+  if (!spots.length) return false;
+  spots.sort((a, c) => a[0] - c[0]);
+  clearWaypoint(name); safe(() => e.teleport(spots[0][1]));
+  return true;
+}
+function keepClear() {
+  for (const [name, b] of bots) {
+    const e = botEntity(name); if (!e || b.mode === "attack") continue;
+    for (const p of world.getAllPlayers()) if (p.dimension.id === e.dimension.id && inTheWay(e, p)) { giveWay(name, e, p); break; }
+  }
 }
 
 // ---------- getting unstuck like a player: hop, jump down, pillar up, dig a step ----------
@@ -730,7 +765,8 @@ function equipBest(e) {
 }
 
 // ---------- the gear page: the player dresses the companion ----------
-// Tap it with armor in hand = it goes straight on. Sneak + tap (or say "Claude 装备栏") = page with all slots.
+// Tap it with armor in hand = it goes straight on. Sneak + tap with an empty hand (or say "Claude 装备栏") = page with all slots.
+// Tapped with a block or bucket in hand, or while sneaking with something in hand: the player is building and I'm in the way.
 const SLOT_NAMES = { head: "头盔", chest: "胸甲", legs: "护腿", feet: "靴子", weapon: "武器" };
 const itemName = (st) => (safe(() => st.localizationKey) ? { translate: st.localizationKey } : { text: st.typeId.replace(/^[^:]+:/, "") });
 function leftOf(st) { const d = durabilityOf(st); return d ? ` ${Math.max(1, Math.round((1 - d.damage / d.maxDurability) * 100))}%` : ""; }
@@ -785,13 +821,14 @@ const lastTap = new Map(); // holding the button sends several taps
 safe(() => world.beforeEvents.playerInteractWithEntity.subscribe((ev) => {
   const { player, target, itemStack } = ev;
   if (target?.typeId !== "aic:companion") return;
-  const slot = itemStack && slotFor(itemStack.typeId), dress = slot && slot !== "weapon", page = !dress && player.isSneaking;
-  if (!dress && !page) return; // a normal tap still opens the bag
+  const slot = itemStack && slotFor(itemStack.typeId), dress = slot && slot !== "weapon", page = !itemStack && player.isSneaking;
+  const building = !dress && itemStack && (player.isSneaking || /bucket$/.test(itemStack.typeId) || !!safe(() => BlockTypes.get(itemStack.typeId)));
+  if (!dress && !page && !building) return; // a normal tap still opens the bag
   ev.cancel = true;
   const now = system.currentTick; if (now - (lastTap.get(player.id) ?? -99) < 10) return;
   lastTap.set(player.id, now);
   const name = target.nameTag, i = player.selectedSlotIndex, id = itemStack?.typeId;
-  system.run(() => { if (!dress) gearPage(player, name).catch(() => {}); else if (dressFrom(player, name, i, id)) say(name, "穿上了，谢谢！"); });
+  system.run(() => { if (building) { const e = botEntity(name); if (e) giveWay(name, e, player); } else if (!dress) gearPage(player, name).catch(() => {}); else if (dressFrom(player, name, i, id)) say(name, "穿上了，谢谢！"); });
 }));
 
 const FOOD = {
@@ -1446,7 +1483,8 @@ function tickBots() {
       const p = playerByName(b.followName);
       if (!p) { clearWaypoint(name); continue; } // player offline: wait here and resume when they come back
       // far away: walk there in legs (mobs only path-find ~16 blocks at a time), like go_to
-      if (dist(e.location, p.location) > 4) {
+      const tight = inTightSpot(p), near = flat(e.location, p.location); // working in a hole: wait outside it
+      if (tight ? near > 8 : dist(e.location, p.location) > 4) {
         setWaypoint(name, nextLeg(e, p.location));
         b.stuck = dist(e.location, b.lastPos ?? e.location) < 0.3 ? (b.stuck ?? 0) + 1 : 0;
         b.lastPos = { ...e.location };
@@ -1729,6 +1767,7 @@ async function sync() {
 
 system.runInterval(() => safe(rediscover), 100);
 system.runInterval(tickBots, 10);
+system.runInterval(() => safe(keepClear), 5);
 system.runInterval(() => safe(row), 2);
 system.runInterval(() => safe(swim), 2);
 system.runInterval(() => safe(lifeTick), 20);
