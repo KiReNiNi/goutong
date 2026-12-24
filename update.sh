@@ -6,9 +6,28 @@ BASE=/opt/mcai
 STATUS=$BASE/status.txt
 ln -sf $BASE/repo/update.sh /usr/local/bin/mcai-update
 git -C $BASE/repo fetch -q origin && git -C $BASE/repo reset -q --hard origin/main
-chmod +x $BASE/repo/update.sh
+chmod +x $BASE/repo/update.sh $BASE/repo/backup.sh
+ln -sf $BASE/repo/backup.sh /usr/local/bin/mcai-backup
 # bash keeps running the old copy of this file after the reset above; switch to the new one
 if [ "$MCAI_REEXEC" != 1 ]; then MCAI_REEXEC=1 exec bash $BASE/repo/update.sh; fi
+# daily world backup at 06:17 Tokyo time (waits if someone is playing), keeps the last 7
+cat > /etc/systemd/system/mcai-backup.service <<'UNIT'
+[Unit]
+Description=Back up the Minecraft world
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mcai-backup --auto
+UNIT
+cat > /etc/systemd/system/mcai-backup.timer <<'UNIT'
+[Unit]
+Description=Daily Minecraft world backup
+[Timer]
+OnCalendar=*-*-* 06:17:00 Asia/Tokyo
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload; systemctl enable -q --now mcai-backup.timer || true
 cd $BASE/bds
 { echo "update started $(date '+%F %T')"; echo "repo $(git -C $BASE/repo log --oneline -1)"; } > $STATUS
 rm -rf behavior_packs/aic_bp resource_packs/aic_rp

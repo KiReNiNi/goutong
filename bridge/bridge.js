@@ -6,8 +6,38 @@
 import http from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
-import { readFileSync, statSync, appendFileSync, existsSync } from "node:fs";
+import { readFileSync, statSync, appendFileSync, existsSync, readdirSync, createReadStream } from "node:fs";
 import { execFileSync } from "node:child_process";
+
+// ---------- world backups (made by backup.sh into /opt/mcai/backups) ----------
+const BACKUPS = "/opt/mcai/backups";
+function backupList() {
+  try {
+    return readdirSync(BACKUPS).filter((f) => f.endsWith(".tar.gz"))
+      .map((f) => { const st = statSync(`${BACKUPS}/${f}`); return { file: f, mb: Math.round(st.size / 1048576 * 10) / 10, time: st.mtime.toISOString() }; })
+      .sort((a, b) => b.time.localeCompare(a.time));
+  } catch { return []; }
+}
+function backupStatus() { try { return readFileSync(`${BACKUPS}/status.txt`, "utf8").slice(-1500); } catch { return "no backup yet"; } }
+function startBackup() {
+  spawn("systemd-run", ["--collect", "--quiet", "/usr/local/bin/mcai-backup"], { detached: true, stdio: "ignore" }).unref();
+}
+function backupTool(action) {
+  if (action === "now") {
+    try { startBackup(); } catch (err) { return { isError: true, text: `Could not start the backup: ${err}` }; }
+    return { text: `Backup started: the game server stops for ~30-60 s (players get disconnected), packs the worlds and add-ons, checks the file and starts again. Then the file can be downloaded on a phone at <connector base URL>/backup/<the MCP secret from the connector URL>/ (a page with download links). Check progress with backup_world action "list".` };
+  }
+  return { text: JSON.stringify({ download_page: "/backup/<MCP secret>/  (same host as the connector URL)", status: backupStatus(), backups: backupList() }, null, 1) };
+}
+function backupPage(res) {
+  const rows = backupList().map((b) => `<li><a href="${encodeURIComponent(b.file)}">${b.file}</a> · ${b.mb} MB</li>`).join("") || "<li>还没有备份</li>";
+  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+  res.end(`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>世界备份</title>
+<body style="font:17px -apple-system,sans-serif;max-width:640px;margin:24px auto;padding:0 16px">
+<h2>妮妮的世界备份</h2><p>点文件名下载 → 存到「文件」App。最上面是最新的。</p><ul style="line-height:2">${rows}</ul>
+<form method=post action="now"><button style="font-size:17px;padding:10px 18px">立刻再备份一份</button></form>
+<p style="color:#888">备份时服务器会停 30–60 秒，在玩的人会掉线。</p><pre style="white-space:pre-wrap;color:#555">${backupStatus().replace(/</g, "&lt;")}</pre></body>`);
+}
 
 // what the last mcai-update did (packs installed, errors) — written by update.sh
 // only shown for 15 minutes after an update, so everyday look-arounds stay short (cheaper for the AI)
@@ -101,6 +131,7 @@ const tools = [
   { name: "wait_for_event", action: null, description: "Sleep until something happens in the game (a player chats or joins/leaves, a fight starts or ends, a companion gets hurt or stuck), then return those events. Use this in a loop when you are playing on your own, instead of polling. Returns an empty list after timeout_seconds.", inputSchema: { type: "object", properties: { bot: BOT, timeout_seconds: { type: "integer", description: "1-110, default 50" } }, required: ["bot"] } },
   { name: "run_command", action: "command", description: "Run a Minecraft game command on the server as admin, without a slash: e.g. 'difficulty easy', 'time set day', 'weather clear', 'gamerule keepinventory true', 'op <player>', 'tp <player> <x> <y> <z>'. 'locate structure village' (or locate biome ...) searches from the player and returns the coordinates in server_said. Only do this when the player asks or clearly wants it.", inputSchema: { type: "object", properties: { bot: BOT, command: { type: "string" } }, required: ["command"] } },
   { name: "update_server", action: null, description: "Pull the latest companion code from GitHub and restart the game server and this bridge (players get disconnected for ~20 s; reconnect and respawn your companion afterwards). Only when asked to update.", inputSchema: { type: "object", properties: {} } },
+  { name: "backup_world", action: null, description: "Back up the whole world (all worlds, add-on packs, server settings) into a .tar.gz the player can download on her phone. action: \"now\" (stops the server ~30-60 s, players get disconnected) or \"list\" (show backups and progress). A backup also runs by itself every day at 06:17 Tokyo time when nobody is playing; the last 7 are kept.", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["now", "list"] } }, required: ["action"] } },
   { name: "drop", action: "drop", description: "Throw items away onto the ground where your companion stands (go outside first, so they do not land at the player's feet); it will not pick them up again. item = an item id, or \"junk\" for all stone, dirt, seeds, leaf litter and the like. count optional (default: all).", inputSchema: { type: "object", properties: { bot: BOT, item: { type: "string" }, count: { type: "integer" } }, required: ["bot", "item"] } },
   { name: "craft", action: "craft", description: "Craft from your companion's own inventory (bigger items need a crafting table in the bag or within 4 blocks). Items: planks (from any logs, or e.g. oak_planks), stick, crafting_table, boat, chest, furnace, torch, bread, bed, shield, bowl, ladder, iron_door, wooden_door (oak), lever, stone_button, stone_pressure_plate, wooden/stone/iron/diamond _pickaxe/_axe/_sword/_shovel/_hoe, and leather/copper/golden/iron _helmet (5) /_chestplate (8) /_leggings (7) /_boots (4). It puts better armor on by itself. times = how many times to repeat.", inputSchema: { type: "object", properties: { bot: BOT, item: { type: "string" }, times: { type: "integer" } }, required: ["bot", "item"] } },
   { name: "cook", action: "cook", description: "Cook/smelt raw meat, fish, potatoes, raw ores, sand or cobblestone in your companion's inventory. Needs a furnace item in the inventory and fuel (coal, charcoal, planks or logs). item = only that raw item (e.g. beef); omit to cook everything.", inputSchema: { type: "object", properties: { bot: BOT, item: { type: "string" } }, required: ["bot"] } },
@@ -119,6 +150,10 @@ async function callTool(name, args = {}) {
   const t = tools.find((x) => x.name === name);
   if (!t) return { isError: true, text: `Unknown tool ${name}` };
   if (t.name === "wait_for_event") return waitForEvent(String(args.bot ?? "anon"), args.timeout_seconds);
+  if (t.name === "backup_world") return backupTool(args.action);
+  // older chats only know run_command: "backup" / "backup list" are handled here, not sent to the game
+  if (t.name === "run_command" && /^\/?(mcai-)?backup\b/i.test(String(args.command ?? "").trim()))
+    return backupTool(/list|status|列表/i.test(args.command) ? "list" : "now");
   if (t.name === "update_server") {
     try { spawn("systemd-run", ["--collect", "--quiet", "/usr/local/bin/mcai-update"], { detached: true, stdio: "ignore" }).unref(); }
     catch (err) { return { isError: true, text: `Could not start the update: ${err}` }; }
@@ -218,6 +253,18 @@ const server = http.createServer(async (req, res) => {
       }
       const out = await handleRpc(msg);
       return out ? send(res, 200, out, sessionHeader) : send(res, 202, undefined, sessionHeader);
+    }
+    const bk = url.pathname.match(new RegExp(`^/backup/${MCP_SECRET}/(.*)$`));
+    if (bk) {
+      const f = decodeURIComponent(bk[1]);
+      if (f === "") return backupPage(res);
+      if (f === "now" && req.method === "POST") { try { startBackup(); } catch {} res.writeHead(303, { Location: "./" }); return res.end(); }
+      const list = backupList();
+      const pick = f === "latest" ? list[0] : list.find((b) => b.file === f);
+      if (!pick) return send(res, 404, { error: "no such backup" });
+      const p = `${BACKUPS}/${pick.file}`;
+      res.writeHead(200, { "Content-Type": "application/gzip", "Content-Length": statSync(p).size, "Content-Disposition": `attachment; filename="${pick.file}"` });
+      return createReadStream(p).pipe(res);
     }
     if (url.pathname === "/health") return send(res, 200, { ok: true, game_connected: gameOnline(), players_online: gameOnline() ? (latestState?.players ?? []).map((p) => p.name) : [] });
     send(res, 404, { error: "not found" });
