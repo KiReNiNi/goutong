@@ -41,7 +41,7 @@ const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabiliti
 check("MCP initialize", init.serverInfo?.name === "minecraft-ai-companions");
 await fetch(MCP, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) }).then((r) => check("notification returns 202", r.status === 202));
 const list = await rpc("tools/list", {});
-check("tools/list", list.tools.length === 28, list.tools.map((t) => t.name).join(", "));
+check("tools/list", list.tools.length === 29, list.tools.map((t) => t.name).join(", "));
 
 await sleep(600);
 const s0 = await state();
@@ -353,6 +353,44 @@ check("swim: doesn't drown staying with her at the bottom", claudeEnt.maxUnder <
 nini.location = { x: 194, y: 64, z: 0 };
 await sleep(4000);
 check("swim: climbs out on land", gap() <= 5, `gap ${gap().toFixed(1)} y ${claudeEnt.location.y.toFixed(1)}`);
+await tool("stop", { bot: "Claude" });
+
+// fishing: makes a rod, stays at the water when she leaves, rod wears, monsters don't lure it away
+W.getTopmostBlock ??= ({ x, z }) => { for (let y = 90; y > 40; y--) { const t = W.blockAt({ x, y, z }); if (t && t !== "minecraft:air") return { typeId: t, location: { x, y, z } }; } };
+claudeEnt.inv = new claudeEnt.inv.constructor(27); claudeEnt.hp = 40; claudeEnt.location = { x: 200, y: 64, z: 0 }; nini.location = { x: 202, y: 64, z: 0 };
+r = await tool("fish", { bot: "Claude" });
+check("fish: needs a rod or materials", r.data.ok === false, r.data.msg);
+for (const [id, n] of [["stick", 5], ["string", 4], ["crafting_table", 1]]) claudeEnt.inv.addItem(new ItemStack("minecraft:" + id, n));
+r = await tool("run_command", { command: "fish" });
+check("fish: makes a rod and goes (via run_command)", r.data.ok === true, r.data.msg);
+nini.location = { x: 0, y: 64, z: 60 };
+await sleep(25000); c = await comp("Claude");
+const n1 = Object.values(c.fishing?.caught ?? {}).reduce((a, x) => a + x, 0);
+check("fish: catches things while she is far away", c.mode === "fish" && n1 >= 3 && Math.abs(c.location.x - 191) <= 2, `${JSON.stringify(c.fishing)} at ${JSON.stringify(c.location)}`);
+const far1 = fake.spawnZombie({ x: 199, y: 64, z: 0 }); await sleep(400);
+check("fish: doesn't run after a monster that is further off", (await comp("Claude")).mode === "fish" && far1.isValid); far1.remove();
+const near1 = fake.spawnZombie({ x: claudeEnt.location.x + 2, y: 64, z: claudeEnt.location.z }); await sleep(500);
+check("fish: a monster close by is left alone until it hits", near1.isValid);
+fake.fire("hurt", { hurtEntity: claudeEnt, damage: 1, damageSource: { damagingEntity: near1 } }); await sleep(3000);
+check("fish: deals with one next to it, then fishes on", !near1.isValid && (await comp("Claude")).mode === "fish");
+r = await tool("fish", { bot: "Claude", action: "stop" });
+check("fish: stop", r.data.ok === true && !(await comp("Claude")).fishing, JSON.stringify(r.data.data));
+// no picking fights
+claudeEnt.hp = 40; claudeEnt.location = { x: 205, y: 64, z: 10 }; nini.location = { x: 207, y: 64, z: 10 }; await tool("follow_player", { bot: "Claude", player: "妮妮" });
+const z1 = fake.spawnZombie({ x: 211, y: 64, z: 10 }); await sleep(1500);
+check("peace: a monster near her is not attacked", z1.isValid && (await comp("Claude")).mode !== "attack");
+fake.fire("hurt", { hurtEntity: nini, damage: 1, damageSource: { damagingEntity: z1 } }); await sleep(3000);
+check("peace: it is once it hurts her", !z1.isValid);
+const z2 = fake.spawnZombie({ x: claudeEnt.location.x + 12, y: 64, z: claudeEnt.location.z });
+fake.fire("hurt", { hurtEntity: claudeEnt, damage: 1, damageSource: { damagingEntity: z2 } }); await sleep(800);
+check("peace: shot from afar, doesn't run at it", z2.isValid && (await comp("Claude")).mode !== "attack");
+const z3 = fake.spawnZombie({ x: claudeEnt.location.x + 2, y: 64, z: claudeEnt.location.z });
+fake.fire("hurt", { hurtEntity: claudeEnt, damage: 1, damageSource: { damagingEntity: z3 } }); z3.location.x += 9; await sleep(600);
+check("peace: doesn't chase one that gets away", z3.isValid && (await comp("Claude")).mode !== "attack", (await comp("Claude")).mode);
+z2.remove(); z3.remove();
+const vil = W.spawnEntity("minecraft:villager_v2", { x: claudeEnt.location.x + 1, y: 64, z: claudeEnt.location.z });
+r = await tool("attack", { bot: "Claude" });
+check("peace: attack without a type never picks a villager", r.data.ok === false && vil.isValid, r.data.msg); vil.remove();
 await tool("stop", { bot: "Claude" });
 await sleep(300);
 const final = await state();

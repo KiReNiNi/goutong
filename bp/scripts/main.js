@@ -239,7 +239,7 @@ const handlers = {
     const b = bots.get(c.bot);
     b.sail = undefined; b.boardUntil = 0; b.anchor = !!ridingBoat(botEntity(c.bot));
     if (b.task) result(b.task, false, "Cancelled by stop");
-    b.mode = "idle"; b.task = undefined; b.targetId = undefined;
+    b.mode = "idle"; b.task = undefined; b.targetId = undefined; b.fish = undefined;
     clearWaypoint(c.bot);
     return [true, `${c.bot} stopped`];
   },
@@ -255,6 +255,14 @@ const handlers = {
     const theirs = ridingBoat(playerByName(b.followName));
     if (!boardStep(c.bot, b, e, theirs) && !ridingBoat(e)) { b.boardUntil = 0; return [false, "No boat: none empty within 12 blocks, no free seat with the player, none in my bag (or no water close by), and not enough planks (5 of one wood) to make one"]; }
     return [true, ridingBoat(e) ? "In the boat" : "On my way to the boat"];
+  },
+  fish(c) {
+    const b = bots.get(c.bot), e = botEntity(c.bot);
+    if (c.args.action === "stop") {
+      if (!b.fish) return [false, "I'm not fishing"];
+      const f = b.fish; endFish(c.bot, b); return [true, "Stopped fishing", { caught: f.caught }];
+    }
+    return startFish(c.bot, b, e, c.args.until);
   },
   pick_up(c) {
     const b = bots.get(c.bot), e = botEntity(c.bot);
@@ -304,8 +312,8 @@ const handlers = {
   attack(c) {
     const e = botEntity(c.bot);
     const type = c.args.type ? (c.args.type.includes(":") ? c.args.type : "minecraft:" + c.args.type) : undefined;
-    const near = e.dimension.getEntities({ location: e.location, maxDistance: 24, type, excludeFamilies: ["aic_companion", "aic_waypoint", "inanimate"], excludeTypes: ["minecraft:player", "minecraft:item"] });
-    if (!near.length) return [false, "No target nearby"];
+    const near = e.dimension.getEntities({ location: e.location, maxDistance: 24, type, ...(type ? {} : { families: HOSTILE }), excludeFamilies: ["aic_companion", "aic_waypoint", "inanimate"], excludeTypes: ["minecraft:player", "minecraft:item"] });
+    if (!near.length) return [false, type ? `No ${type} nearby` : "No monster nearby (name a type to attack anything else)"];
     near.sort((a, b) => dist(a.location, e.location) - dist(b.location, e.location));
     const b = bots.get(c.bot);
     b.auto = false; b.mode = "attack"; b.targetId = near[0].id; b.task = c.id;
@@ -584,6 +592,7 @@ const RECIPES = {
   bed: { needs: [[isWool, 3], [isPlanks, 3]] },
   shield: { needs: [[isPlanks, 6], [eq("iron_ingot"), 1]] },
   bowl: { needs: [[isPlanks, 3]], makes: 4 },
+  fishing_rod: { needs: [[eq("stick"), 3], [eq("string"), 2]] },
   ladder: { needs: [[eq("stick"), 7]], makes: 3 },
   iron_door: { needs: [[eq("iron_ingot"), 6]], makes: 3 }, wooden_door: { needs: [[(id) => id === "minecraft:oak_planks", 6]], makes: 3 }, stone_button: { needs: [[eq("stone"), 1]] },
   lever: { needs: [[eq("cobblestone"), 1], [eq("stick"), 1]] }, stone_pressure_plate: { needs: [[eq("stone"), 2]] },
@@ -1185,7 +1194,7 @@ function lifeTick() {
   for (const [name, b] of bots) {
     const e = botEntity(name);
     if (!e || b.retreating || b.life === false) continue;
-    if (b.mode === "goto" || b.mode === "attack" || b.task) continue;
+    if (b.mode === "goto" || b.mode === "attack" || b.mode === "fish" || b.task) continue; // fishing: stays there, however far the player goes
     if (b.followUntil && system.currentTick < b.followUntil) continue; // told to come along for a while
     if (b.aiHoldUntil && system.currentTick < b.aiHoldUntil) continue; // the AI is giving orders right now
     if (b.boarding || ridingBoat(e)) { b.job = null; if (!b.anchor) b.mode = "follow"; continue; } // no chores on the water; told to stop = wait in the boat
@@ -1308,7 +1317,7 @@ function boatTick(name, b, e) {
     return true;
   }
   b.boatFightAt = undefined;
-  const m = nearestHostile(e.dimension, e.location, 4);
+  const m = now - (b.threatAt ?? -9999) < 200 ? nearestHostile(e.dimension, e.location, 4) : undefined; // only after it hurt one of us
   if (m) strike(m);
 
   if (b.mode === "goto") {
@@ -1471,6 +1480,102 @@ function fetchTick(name, b, e) {
 }
 function startFetch(b, type, asked) { b.fetchAsked = asked; b.mode = "fetch"; b.auto = false; b.job = null; b.fetchId = undefined; b.fetchType = type; b.fetched = {}; b.fetchSince = system.currentTick; b.stuck = 0; }
 
+// ---------- fishing by the player's rules: a real rod that wears out, 5-30 s a bite, vanilla odds ----------
+const FISH_LOOK = 32;
+const LOOT_FISH = [["cod", 60], ["salmon", 25], ["pufferfish", 13], ["tropical_fish", 2]];
+const LOOT_TREASURE = [["name_tag", 1], ["saddle", 1], ["nautilus_shell", 1], ["bow", 1], ["fishing_rod", 1], ["enchanted_book", 1]];
+const LOOT_JUNK = [["lily_pad", 17], ["leather", 10], ["leather_boots", 10], ["bone", 10], ["bowl", 10], ["rotten_flesh", 10], ["tripwire_hook", 10], ["string", 5], ["stick", 5], ["ink_sac", 1]];
+const BOOK_ENCH = ["unbreaking", "efficiency", "sharpness", "protection", "power", "lure", "luck_of_the_sea", "respiration", "mending", "fortune", "looting", "feather_falling"];
+const FISH_NAMES = { name_tag: "命名牌", saddle: "鞍", nautilus_shell: "鹦鹉螺壳", bow: "弓", fishing_rod: "鱼竿", enchanted_book: "附魔书", leather: "皮革" };
+function pickWeighted(list) { let n = Math.random() * list.reduce((a, x) => a + x[1], 0); for (const [id, w] of list) if ((n -= w) < 0) return id; return list[0][0]; }
+function rollCatch() {
+  const k = Math.random();
+  const id = pickWeighted(k < 0.85 ? LOOT_FISH : k < 0.95 ? LOOT_JUNK : LOOT_TREASURE);
+  let st = new ItemStack("minecraft:" + id, 1);
+  if (id === "enchanted_book") {
+    const type = BOOK_ENCH[Math.floor(Math.random() * BOOK_ENCH.length)];
+    st = makeStack(st.typeId, 0, [[type, 1]]);
+    if (!enchOf(st)) st = new ItemStack("minecraft:name_tag", 1); // an empty enchanted book is useless
+  } else if (id === "bow" || id === "fishing_rod" || id === "leather_boots") { // comes up worn
+    const d = durabilityOf(st); if (d) d.damage = Math.floor(d.maxDurability * (0.1 + Math.random() * 0.8));
+  }
+  return st;
+}
+function rodSlot(e) { const inv = container(e); for (let i = 0; inv && i < inv.size; i++) if (inv.getItem(i)?.typeId === "minecraft:fishing_rod") return i; return -1; }
+function rodLeft(e) { const i = rodSlot(e), d = i >= 0 ? durabilityOf(container(e).getItem(i)) : undefined; return d ? d.maxDurability - d.damage : undefined; }
+function openWater(d, x, z, y0) { // the water surface under open sky in this column (no cave pools)
+  const top = safe(() => d.getTopmostBlock({ x, z })); if (!top) return undefined;
+  let y = top.location?.y ?? top.y;
+  while (y < y0 + 8 && WATERY(blockAt(d, { x, y: y + 1, z }))) y++; // in case the topmost block is the river bed
+  return WATERY(blockAt(d, { x, y, z })) && blockAt(d, { x, y: y + 1, z }) === "minecraft:air" ? y : undefined;
+}
+function fishingPlace(e) { // { stand, water }: dry ground beside real water, nearest first
+  const d = e.dimension, ox = Math.floor(e.location.x), oz = Math.floor(e.location.z), cols = [];
+  for (let dx = -FISH_LOOK; dx <= FISH_LOOK; dx++) for (let dz = -FISH_LOOK; dz <= FISH_LOOK; dz++) { const h = Math.hypot(dx, dz); if (h <= FISH_LOOK) cols.push([h, ox + dx, oz + dz]); }
+  cols.sort((a, c) => a[0] - c[0]);
+  for (const [, x, z] of cols) {
+    const y = openWater(d, x, z, e.location.y); if (y === undefined) continue;
+    for (const [a, c] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const stand = standableNear(d, { x: x + a, y: y + 1, z: z + c });
+      if (!stand || stand.y < y || stand.y > y + 2) continue;
+      const water = { x: x - a, y, z: z - c }; // cast one further out, so a one-block puddle doesn't count
+      if (WATERY(blockAt(d, water)) && (WATERY(blockAt(d, { x, y: y - 1, z })) || WATERY(blockAt(d, { x: water.x - a, y, z: water.z - c })))) return { stand, water };
+    }
+  }
+  return undefined;
+}
+function startFish(name, b, e, until) { // [ok, text for the AI, data, text for the player]
+  if (rodSlot(e) < 0) {
+    const r = craftOnce(e, "fishing_rod");
+    if (!r[0]) return [false, `I have no fishing rod and can't make one (3 sticks + 2 string, and a crafting table): ${r[1]}`, undefined, "我没有鱼竿，要三根木棍加两根线才能做。"];
+  }
+  const place = fishingPlace(e);
+  if (!place) return [false, `No open water with a bank within ${FISH_LOOK} blocks`, undefined, "附近没看到能钓鱼的水。"];
+  if (ridingBoat(e)) leaveBoat(name, b, e);
+  if (b.task) { result(b.task, false, "Cancelled: fishing instead"); b.task = undefined; }
+  const want = until ? String(until).replace(/^(?!.*:)/, "minecraft:") : undefined;
+  b.fish = { ...place, caught: {}, until: want, stuck: 0 };
+  b.mode = "fish"; b.auto = false; b.job = null; b.targetId = undefined; b.boardUntil = 0; b.anchor = false;
+  clearWaypoint(name);
+  return [true, `Going fishing at ${round(place.stand).x} ${place.stand.y} ${round(place.stand).z}. Keeps going by itself until told to stop${want ? `, ${want} is caught` : ""}, the rod breaks or the bag is full; get_world_state shows the catch under "fishing".`, { rod_uses_left: rodLeft(e) }];
+}
+function endFish(name, b, text) {
+  const f = b.fish; if (!f) return;
+  b.fish = undefined; b.mode = "idle"; clearWaypoint(name);
+  if (text) say(name, text);
+  event("fishing_over", name, `${name} stopped fishing${text ? `: ${text}` : ""}`, { caught: f.caught });
+}
+function fishTick(name, b, e) {
+  const f = b.fish, d = e.dimension, now = system.currentTick;
+  if (!f) { b.mode = "idle"; return; }
+  if (flat(e.location, f.stand) > 1.5 || Math.abs(e.location.y - f.stand.y) > 2) { // (back) to the bank
+    f.biteAt = undefined;
+    f.stuck = dist(e.location, b.lastPos ?? e.location) < 0.3 ? f.stuck + 1 : 0; b.lastPos = { ...e.location };
+    if (f.stuck >= 40) return endFish(name, b, "我走不到水边，不钓了。");
+    setWaypoint(name, nextLeg(e, f.stand)); unstick(name, e, f.stand, f.stuck);
+    return;
+  }
+  f.stuck = 0; if (b.waypointId) clearWaypoint(name);
+  const w = { x: f.water.x + 0.5, y: f.water.y + 1, z: f.water.z + 0.5 };
+  safe(() => e.setRotation({ x: 20, y: (Math.atan2(-(w.x - e.location.x), w.z - e.location.z) * 180) / Math.PI }));
+  if (!WATERY(blockAt(d, f.water))) return endFish(name, b, "这儿没水了，不钓了。");
+  const slot = rodSlot(e); if (slot < 0) return endFish(name, b, "我没有鱼竿了，不钓了。");
+  if (f.biteAt === undefined) { f.biteAt = now + 100 + Math.floor(Math.random() * 500); safe(() => d.playSound("random.bow", e.location, { volume: 0.4 })); return; }
+  if (now < f.biteAt) return;
+  f.biteAt = undefined;
+  safe(() => d.spawnParticle("minecraft:water_splash_particle", w)); safe(() => d.playSound("random.splash", w, { volume: 0.5 }));
+  const st = rollCatch(), id = st.typeId, short = id.replace("minecraft:", "");
+  if (container(e).addItem(st)) return endFish(name, b, "我包满了，先不钓了。");
+  f.caught[id] = (f.caught[id] ?? 0) + 1;
+  tire(e, 0.05);
+  if (FISH_NAMES[short]) { say(name, `钓到${FISH_NAMES[short]}了！`); event("fish_catch", name, `${name} fished up ${id}`); }
+  // one use off the rod
+  const inv = container(e), rod = inv.getItem(slot), dur = rod && durabilityOf(rod);
+  if (dur) { if (dur.damage + 1 >= dur.maxDurability) inv.setItem(slot, undefined); else { dur.damage += 1; inv.setItem(slot, rod); } }
+  if (f.until === id) return endFish(name, b);
+  if (rodSlot(e) < 0) endFish(name, b, "鱼竿用坏了，不钓了。");
+}
+
 // ---------- per-tick behaviour ----------
 function tickBots() {
   for (const [name, b] of bots) {
@@ -1478,6 +1583,8 @@ function tickBots() {
     if (!e) continue;
     if (safe(() => boatTick(name, b, e))) continue;
     if (b.mode === "fetch") { fetchTick(name, b, e); continue; }
+    if (b.mode === "fish") { fishTick(name, b, e); continue; }
+    if (b.fish && b.mode !== "attack") b.fish = undefined; // told to do something else
     if (b.mode === "goto") {
       if (Math.hypot(e.location.x - b.target.x, e.location.z - b.target.z) <= ARRIVE_DIST && Math.abs(e.location.y - b.target.y) <= 4) {
         clearWaypoint(name); b.mode = "idle";
@@ -1515,6 +1622,10 @@ function tickBots() {
         else b.mode = "idle";
         if (b.task) { result(b.task, true, "Target defeated or gone"); b.task = undefined; }
         system.runTimeout(() => collectItems(name), 10);
+        continue;
+      }
+      if (b.auto && (dist(t.location, b.fightFrom) > b.fightLeash || system.currentTick - b.fightSince > 20 * 40)) { // it is leaving: let it go
+        clearWaypoint(name); b.mode = b.prevMode === "goto" ? "idle" : (b.prevMode ?? "idle"); b.auto = false; b.targetId = undefined;
         continue;
       }
       fight(name, b, e, t);
@@ -1583,10 +1694,11 @@ function nearestHostile(d, loc, radius) {
   list.sort((a, b) => dist(a.location, loc) - dist(b.location, loc));
   return list[0];
 }
-function startAutoAttack(name, b, target, why) {
+function startAutoAttack(name, b, target, why, leash = 24) { // leash: gives up when the target is further than this from where the fight began
   if (b.mode === "attack" || b.boarding || ridingBoat(botEntity(name))) return; // in a boat, boatTick hits what comes close
   b.prevMode = b.mode; b.prevTask = b.task; b.task = undefined;
   b.mode = "attack"; b.targetId = target.id; b.auto = true;
+  b.fightFrom = { ...botEntity(name).location }; b.fightLeash = leash; b.fightSince = system.currentTick;
   event("fight", name, `${name} is fighting a ${target.typeId.replace("minecraft:", "")} (${why})`);
 }
 function instincts() {
@@ -1598,8 +1710,11 @@ function instincts() {
     // low health: stop fighting, run to the player, heal up
     if (hp < (isWet(e) ? LOW_HP + 6 : LOW_HP) && !b.retreating) {
       b.retreating = true; b.auto = false; b.targetId = undefined;
-      const p = playerByName(b.followName);
-      if (p) { b.mode = "follow"; b.followName = p.name; } else { b.mode = "idle"; clearWaypoint(name); }
+      const p = playerByName(b.followName), fishing = !!b.fish; b.fish = undefined;
+      if (fishing && (!p || dist(p.location, e.location) > 40)) { // fishing alone at home: don't run across the map to the player
+        const m = nearestHostile(e.dimension, e.location, 10);
+        b.mode = "idle"; if (m) setWaypoint(name, awayFrom(e, m.location, 12));
+      } else if (p) { b.mode = "follow"; b.followName = p.name; } else { b.mode = "idle"; clearWaypoint(name); }
       world.sendMessage(`<§d${name}§r> 我快不行了，先撤！`);
       event("low_health", name, `${name} is badly hurt (${Math.round(hp)}/40) and retreating`);
     }
@@ -1609,24 +1724,31 @@ function instincts() {
     // (eating and healing: hungerTick)
     // put on better gear picked up along the way
     if ((system.currentTick % 200) < 10) equipBest(e);
-    // guard: hit monsters close to me or to the player I follow
-    if (!b.retreating && (b.mode === "idle" || b.mode === "follow" || b.mode === "life" || (b.mode === "fetch" && !b.task))) {
-      const p = b.mode !== "idle" ? playerByName(b.followName) : undefined;
-      const m = nearestHostile(e.dimension, e.location, 10) ?? (p ? nearestHostile(p.dimension, p.location, 12) : undefined);
-      if (m) startAutoAttack(name, b, m, p ? `protecting ${p.name}` : "self-defense");
-    }
+    // (monsters are left alone until they hurt the player or me: see entityHurt)
   }
 }
-// fight back when hit (but never attack players)
+// Never picks a fight. It fights when a monster hurts the player, when something next to it hurts it, or when told to.
+const FRIENDS = /^minecraft:(player|villager|villager_v2|wandering_trader|iron_golem|snow_golem|trader_llama)$|^aic:/;
 safe(() => world.afterEvents.entityHurt.subscribe((ev) => {
-  const e = ev.hurtEntity;
+  const e = ev.hurtEntity, src = safe(() => ev.damageSource?.damagingEntity), now = system.currentTick;
+  if (e?.typeId === "minecraft:player") {
+    if (!alive(src) || FRIENDS.test(src.typeId)) return;
+    for (const [name, b] of bots) {
+      const me = botEntity(name);
+      if (!me || b.retreating || b.life === false || b.mode === "fish" || me.dimension.id !== e.dimension.id || dist(me.location, e.location) > 24) continue;
+      b.threatAt = now; startAutoAttack(name, b, src, `protecting ${e.name}`, 20);
+    }
+    return;
+  }
   if (e?.typeId !== "aic:companion") return;
-  const name = e.nameTag, b = bots.get(name), src = ev.damageSource?.damagingEntity;
+  const name = e.nameTag, b = bots.get(name);
   // armor: give back part of the damage (4% per armor point, like vanilla, max 80%)
   const cut = Math.min(0.8, armorPoints(getEquip(e)) * 0.04);
   if (cut > 0 && ev.damage > 0) { heal(e, ev.damage * cut); safe(() => wearGear(name, e, ["head", "chest", "legs", "feet"], Math.max(1, Math.floor(ev.damage / 4)))); }
-  if (!b || !src || src.typeId === "minecraft:player" || src.typeId === "aic:companion" || b.retreating) return;
-  startAutoAttack(name, b, src, "it attacked me");
+  if (!b || !alive(src) || FRIENDS.test(src.typeId) || b.retreating) return;
+  b.threatAt = now;
+  if (dist(e.location, src.location) <= 5) startAutoAttack(name, b, src, "it attacked me", 6);
+  else if (b.mode === "life") { b.job = null; b.mode = "follow"; } // shot at from afar: don't run at it, go back to the player
 }));
 // player joins / leaves: tell the AI
 safe(() => world.afterEvents.playerSpawn.subscribe((ev) => {
@@ -1659,6 +1781,8 @@ function quickChatCommand(player, msg) {
     if (!msg.toLowerCase().includes(name.toLowerCase())) continue;
     if (/给我|交出来|东西给|give me/i.test(msg)) { giveAllTo(name, player); }
     else if (/自己玩|干活|去忙|随便玩|自由|work|go play/i.test(msg)) { b.life = true; b.followUntil = 0; b.job = null; b.mode = "follow"; b.followName = player.name; world.sendMessage(`<§d${name}§r> 好，我在附近找点事做。`); }
+    else if (/(别|不要|不用|停)[^，。,]{0,4}钓|stop fishing/i.test(msg)) { if (b.fish) endFish(name, b, "好，不钓了。"); }
+    else if (/钓鱼|去钓|\bfish/i.test(msg)) { const e = botEntity(name); if (!e) continue; b.life = true; b.followUntil = 0; const x = startFish(name, b, e); say(name, x[0] ? "好，我去水边钓鱼，你忙你的。" : x[3] ?? "现在钓不了鱼。"); }
     else if (/装备栏|护甲栏|盔甲栏|穿装备|gear/i.test(msg)) { system.run(() => { gearPage(player, name).catch(() => {}); }); }
     else if (/(别|不要|不许|不用)[^，。,]{0,6}捡|don't pick/i.test(msg)) {
       const e = botEntity(name); if (e) for (const it of droppedItems(e.dimension, e.location, FETCH_LOOK)) markGiven(it);
@@ -1777,6 +1901,7 @@ function snapshot() {
       .map((x) => ({ type: x.typeId, name: x.nameTag || undefined, location: round(x.location) }));
     companions.push({
       name, present: true, mode: b.mode,
+      fishing: b.fish ? { caught: b.fish.caught, rod_uses_left: rodLeft(e) } : undefined,
       location: round(e.location),
       health: safe(() => Math.round(e.getComponent("minecraft:health").currentValue)),
       inventory: inventorySummary(e),
