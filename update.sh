@@ -53,6 +53,8 @@ fi
 python3 $BASE/repo/tools/nbt_le.py "$W/level.dat" >/dev/null 2>&1 || true
 echo "world: $LEVEL" >> $STATUS
 python3 $BASE/repo/tools/install_addons.py $BASE/repo $BASE/bds "$W" >> $STATUS 2>&1 || echo "install_addons failed" >> $STATUS
+# candidates: only checked, never installed
+python3 $BASE/repo/tools/check_addons.py $BASE/repo $BASE/bds "$W" > $BASE/addon-check.txt 2>&1 || echo "check_addons failed" >> $BASE/addon-check.txt
 
 # the companion script needs these modules; a missing one stops the whole script
 python3 - "$BASE/bds/config" <<'EOF' >> $STATUS 2>&1 || true

@@ -44,7 +44,9 @@ function backupPage(res) {
 function serverInfo() {
   try {
     if (Date.now() - statSync("/opt/mcai/status.txt").mtimeMs > 15 * 60 * 1000) return undefined;
-    return readFileSync("/opt/mcai/status.txt", "utf8").slice(-2500);
+    let out = readFileSync("/opt/mcai/status.txt", "utf8").slice(-2500);
+    try { if (Date.now() - statSync("/opt/mcai/addon-check.txt").mtimeMs < 15 * 60 * 1000) out += "\n" + readFileSync("/opt/mcai/addon-check.txt", "utf8").slice(-6000); } catch {}
+    return out;
   } catch { return undefined; }
 }
 
