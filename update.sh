@@ -61,6 +61,7 @@ if [ ! -f "$W/level.dat" ] && [ -f "$OLD/level.dat" ]; then
 fi
 python3 $BASE/repo/tools/nbt_le.py "$W/level.dat" $(setting world-experiments | tr ',' ' ') >> $STATUS 2>&1 || true
 echo "world: $LEVEL" >> $STATUS
+: > $BASE/lang-missing.txt
 python3 $BASE/repo/tools/install_addons.py $BASE/repo $BASE/bds "$W" >> $STATUS 2>&1 || echo "install_addons failed" >> $STATUS
 # candidates: only checked, never installed
 python3 $BASE/repo/tools/check_addons.py $BASE/repo $BASE/bds "$W" > $BASE/addon-check.txt 2>&1 || echo "check_addons failed" >> $BASE/addon-check.txt

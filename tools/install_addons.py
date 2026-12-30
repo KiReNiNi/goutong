@@ -103,7 +103,13 @@ def install(src_file, order):
         folder = os.path.join(BDS, "resource_packs" if kind == "resource" else "behavior_packs", f"addon_{uuid[:8]}")
         shutil.rmtree(folder, ignore_errors=True)
         shutil.copytree(d, folder)
-        if kind == "resource" and patch_player_files(folder, h.get('name', '?')):
+        changed = False
+        if kind == "resource":
+            changed = patch_player_files(folder, h.get('name', '?'))
+            sys.path.insert(0, os.path.join(REPO, "tools"))
+            from add_chinese import add_chinese
+            changed = add_chinese(folder, REPO, report) or changed
+        if changed:
             # changed files: give it a new version so phones download it again instead of using their old copy
             if isinstance(ver, list):
                 ver = list(ver[:2]) + [int(ver[2]) + 100]

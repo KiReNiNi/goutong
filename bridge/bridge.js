@@ -159,6 +159,10 @@ async function callTool(name, args = {}) {
     return backupTool(/list|status|列表/i.test(args.command) ? "list" : "now");
   const fishCmd = t.name === "run_command" && String(args.command ?? "").trim().match(/^\/?fish(?:\s+(stop|start))?(?:\s+until\s+(\S+))?$/i);
   if (fishCmd) return callTool("fish", { bot: args.bot ?? "Claude", action: fishCmd[1]?.toLowerCase(), until: fishCmd[2] });
+  // run_command "lang-missing": the add-on text lines still in English after add_chinese.py
+  if (t.name === "run_command" && /^\/?lang-missing\b/i.test(String(args.command ?? "").trim())) {
+    try { return { text: readFileSync("/opt/mcai/lang-missing.txt", "utf8") || "(nothing missing)" }; } catch { return { text: "no lang-missing.txt yet" }; }
+  }
   if (t.name === "update_server") {
     try { spawn("systemd-run", ["--collect", "--quiet", "/usr/local/bin/mcai-update"], { detached: true, stdio: "ignore" }).unref(); }
     catch (err) { return { isError: true, text: `Could not start the update: ${err}` }; }
