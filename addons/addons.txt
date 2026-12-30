@@ -5,5 +5,5 @@
 https://mediafilez.forgecdn.net/files/9816/815/Bedrock_Reimagined_v1.1.mcaddon
 
 # 农夫乐事 Farmer's Delight — Bedrock Port (Unofficial)  https://www.curseforge.com/minecraft-bedrock/addons/farmers-delight-bedrock-port-unofficial
-# ⚠️ 试用中：只在 "Nini FD Test" 里试。改回 Nini World 之前，不要的话先删掉这一行，不然会装进正式世界
+# 12/30 在复制世界里试过不卡，装进正式世界 Nini World
 https://mediafilez.forgecdn.net/files/10033/144/Farmers-Delight-Bedrock-Port-Unofficial.mcaddon

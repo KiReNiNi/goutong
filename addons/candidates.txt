@@ -1,3 +1,1 @@
 # 只检查、不安装的候选模组（一行一个下载地址）。mcai-update 会下载、拆开、跟已装的模组对比，报告写进 /opt/mcai/addon-check.txt。
-# 农夫乐事 Farmer's Delight — Bedrock Port (Unofficial)  https://www.curseforge.com/minecraft-bedrock/addons/farmers-delight-bedrock-port-unofficial
-https://mediafilez.forgecdn.net/files/10033/144/Farmers-Delight-Bedrock-Port-Unofficial.mcaddon
