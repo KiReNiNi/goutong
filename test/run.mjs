@@ -141,6 +141,7 @@ for (let y = 64; y <= 68; y++) fake.overworld.blocks.set(`-6,${y},4`, "minecraft
 for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) fake.overworld.blocks.set(`${-6 + dx},69,${4 + dz}`, "minecraft:birch_leaves");
 for (let y = 64; y <= 66; y++) fake.overworld.blocks.set(`3,${y},10`, "minecraft:oak_log"); // a log pillar with no leaves: someone's build
 for (let x = -4; x <= -2; x++) fake.overworld.blocks.set(`${x},64,-6`, "minecraft:stone");
+fake.fire("chat", { sender: fake.players[0], message: "Claude 干活" });
 await sleep(30000);
 const inv2 = (await comp("Claude")).inventory;
 check("on its own: chopped the tree", fake.overworld.blockAt({ x: -6, y: 64, z: 4 }) === "minecraft:air", JSON.stringify(inv2));
@@ -286,18 +287,31 @@ const at2 = (dx) => ({ x: claudeEnt.location.x + dx, y: 64, z: claudeEnt.locatio
 const junk = fake.toss(nini, new ItemStack("minecraft:cobblestone", 9), at2(1)), rocks = fake.toss(nini, new ItemStack("5fs_br:small_rocks", 5), at2(1));
 const gift = fake.toss(nini, new ItemStack("minecraft:iron_helmet", 1), at2(1)), away = fake.toss(nini, new ItemStack("minecraft:emerald", 1), at2(5.5));
 const loot = W.spawnItem(new ItemStack("minecraft:bone", 1), at2(1));
-await sleep(600);
-check("throwing: junk is left alone", junk.isValid && rocks.isValid);
-check("throwing: a gift at its feet is taken", !gift.isValid);
-check("throwing: good things thrown elsewhere are left alone", away.isValid);
-check("throwing: normal loot is still picked up", !loot.isValid);
+await sleep(4500);
+check("throwing: nothing is picked up on its own", junk.isValid && rocks.isValid && gift.isValid && away.isValid && loot.isValid);
+r = await tool("pick_up", { bot: "Claude" });
+check("给你: takes the gift, leaves junk and loot", r.data.ok === true && !gift.isValid && junk.isValid && rocks.isValid && loot.isValid, r.data.msg);
+away.remove();
+r = await tool("pick_up", { bot: "Claude" });
+check("给你: nothing thrown yet, says so and leaves loot", /NOT picked/.test(r.data.msg) && loot.isValid, r.data.msg);
+const late = fake.toss(nini, new ItemStack("minecraft:bucket", 1), at2(2)); await sleep(1500);
+check("给你: takes what is thrown right after", !late.isValid && loot.isValid && junk.isValid);
 r = await tool("pick_up", { bot: "Claude", item: "cobblestone" });
 check("throwing: named junk can be fetched", r.data.ok === true && !junk.isValid && rocks.isValid, r.data.msg);
 fake.fire("chat", { sender: nini, message: "Claude 别捡了" }); await sleep(800);
-check("chat: 别捡 doesn't make it pick up", rocks.isValid && away.isValid, log.at(-1));
+check("chat: 别捡 doesn't make it pick up", rocks.isValid && loot.isValid, log.at(-1));
 fake.fire("chat", { sender: nini, message: "Claude 捡起来" }); await sleep(100);
-rocks.remove(); away.remove(); await tool("stop", { bot: "Claude" });
+rocks.remove(); loot.remove(); await tool("stop", { bot: "Claude" });
 
+{ // told to stop: stays there, even long after the AI's last order, and next to a tree and loot
+  const e = [...W.entities.values()].find((x) => x.nameTag === "Claude"), at0 = { ...e.location }, x0 = Math.floor(at0.x) + 6, z0 = Math.floor(at0.z);
+  for (let y = 64; y <= 66; y++) W.blocks.set(`${x0},${y},${z0}`, "minecraft:birch_log");
+  W.blocks.set(`${x0},67,${z0}`, "minecraft:birch_leaves");
+  const bone = W.spawnItem(new ItemStack("minecraft:bone", 1), { x: at0.x + 7, y: 64, z: at0.z });
+  await tool("stop", { bot: "Claude" }); await sleep(64000);
+  check("stop: stays put over a minute later", Math.hypot(e.location.x - at0.x, e.location.z - at0.z) < 0.5 && bone.isValid, JSON.stringify(e.location));
+  bone.remove(); for (let y = 64; y <= 67; y++) W.blocks.delete(`${x0},${y},${z0}`);
+}
 { // throwing junk away
   const e = [...W.entities.values()].find((x) => x.nameTag === "Claude"); e.inv = new e.inv.constructor(27);
   for (const [id, n] of [["tuff", 64], ["leaf_litter", 4], ["emerald", 4]]) e.inv.addItem(new ItemStack("minecraft:" + id, n));
@@ -337,7 +351,7 @@ await sleep(350);
 let deep = await comp("Claude");
 check("sees dropped items", deep.dropped_items?.[0]?.item === "minecraft:cod", JSON.stringify(deep.dropped_items));
 claudeEnt.minY = 99; claudeEnt.maxUnder = 0;
-r = await tool("pick_up", { bot: "Claude" });
+r = await tool("pick_up", { bot: "Claude", item: "cod" });
 check("swim: dives for a sunken item", r.data.ok === true && claudeEnt.minY < 52, `${r.data.msg} deepest ${claudeEnt.minY.toFixed(1)}`);
 await sleep(1500);
 check("swim: comes back up for air", claudeEnt.maxUnder < 300 && claudeEnt.location.y > 60, `longest ${claudeEnt.maxUnder} ticks under, now y ${claudeEnt.location.y.toFixed(1)}`);

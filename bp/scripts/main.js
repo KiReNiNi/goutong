@@ -232,14 +232,14 @@ const handlers = {
     const p = playerByName(c.args.player);
     if (!p) return [false, "That player is not online"];
     const b = bots.get(c.bot);
-    b.mode = "follow"; b.followName = p.name; b.task = undefined; b.anchor = false;
+    b.mode = "follow"; b.followName = p.name; b.task = undefined; b.anchor = false; b.stay = false;
     return [true, `${c.bot} is now following ${p.name}`];
   },
   stop(c) {
     const b = bots.get(c.bot);
     b.sail = undefined; b.boardUntil = 0; b.anchor = !!ridingBoat(botEntity(c.bot));
     if (b.task) result(b.task, false, "Cancelled by stop");
-    b.mode = "idle"; b.task = undefined; b.targetId = undefined; b.fish = undefined;
+    b.mode = "idle"; b.task = undefined; b.targetId = undefined; b.fish = undefined; b.job = null; b.giftUntil = 0; b.stay = true;
     clearWaypoint(c.bot);
     return [true, `${c.bot} stopped`];
   },
@@ -251,7 +251,7 @@ const handlers = {
       return [true, "Got out of the boat"];
     }
     if (ridingBoat(e)) return [true, "Already in a boat"];
-    b.noBoatUntil = 0; b.boardUntil = system.currentTick + 20 * 30;
+    b.noBoatUntil = 0; b.stay = false; b.boardUntil = system.currentTick + 20 * 30;
     const theirs = ridingBoat(playerByName(b.followName));
     if (!boardStep(c.bot, b, e, theirs) && !ridingBoat(e)) { b.boardUntil = 0; return [false, "No boat: none empty within 12 blocks, no free seat with the player, none in my bag (or no water close by), and not enough planks (5 of one wood) to make one"]; }
     return [true, ridingBoat(e) ? "In the boat" : "On my way to the boat"];
@@ -267,11 +267,16 @@ const handlers = {
   pick_up(c) {
     const b = bots.get(c.bot), e = botEntity(c.bot);
     const type = c.args.item ? (c.args.item.includes(":") ? c.args.item : "minecraft:" + c.args.item) : undefined;
-    const seen = droppedItems(e.dimension, e.location, FETCH_LOOK).filter((i) => !type || itemStackOf(i).typeId === type);
-    if (!seen.length) return [false, `No dropped ${type ?? "items"} within ${FETCH_LOOK} blocks`];
+    const all = droppedItems(e.dimension, e.location, FETCH_LOOK), seen = all.filter((i) => type ? itemStackOf(i).typeId === type : isGift(c.bot, i));
+    if (!seen.length && type) return [false, `No dropped ${type} within ${FETCH_LOOK} blocks`];
+    if (!seen.length) {
+      b.giftUntil = system.currentTick + GIFT_WAIT;
+      const ids = [...new Set(all.map((i) => itemStackOf(i).typeId))].slice(0, 8);
+      return [true, `Nothing thrown at me yet, so I have NOT picked anything up. What the player throws at me in the next 30 s I take.${ids.length ? ` Lying around (left alone unless named in item): ${ids.join(", ")}` : ""}`];
+    }
     if (ridingBoat(e)) { leaveBoat(c.bot, b, e); b.noBoatUntil = system.currentTick + 20 * 40; }
     if (b.task) result(b.task, false, "Cancelled: picking things up instead");
-    b.badItems = new Set(); startFetch(b, type, type ?? "good"); b.task = c.id;
+    b.badItems = new Set(); startFetch(b, type, type ?? "gift"); b.task = c.id;
     return null;
   },
   mine_block(c) {
@@ -291,9 +296,8 @@ const handlers = {
       if (dist(e2.location, { x: x + 0.5, y: y + 0.5, z: z + 0.5 }) > REACH + 1.5) return result(c.id, false, "Moved away before the block broke");
       if (blockAt(e2.dimension, { x, y, z }) !== type) return result(c.id, false, "The block is already gone");
       if (!canBreak(e2, type)) return result(c.id, false, "My tool broke");
-      cmd(e2.dimension, `setblock ${x} ${y} ${z} air destroy`);
+      ownDrops(c.bot, e2.dimension, [{ x: x + 0.5, y: y + 0.5, z: z + 0.5 }], () => cmd(e2.dimension, `setblock ${x} ${y} ${z} air destroy`), 5);
       wearTool(c.bot, e2, type);
-      system.runTimeout(() => collectItems(c.bot), 5);
       result(c.id, true, `Mined ${type}`);
     }, b.mineFree - now);
     return null;
@@ -493,15 +497,15 @@ const handlers = {
       if (g !== undefined && g >= 7) ripe.push({ pos, crop });
     }
     if (!ripe.length) return [false, "No ripe crops nearby"];
-    for (const { pos } of ripe) cmd(e.dimension, `setblock ${pos.x} ${pos.y} ${pos.z} air destroy`);
-    system.runTimeout(() => {
-      collectItems(c.bot);
+    ownDrops(c.bot, e.dimension, ripe.map(({ pos }) => ({ x: pos.x + 0.5, y: pos.y + 0.5, z: pos.z + 0.5 })), () => {
+      for (const { pos } of ripe) cmd(e.dimension, `setblock ${pos.x} ${pos.y} ${pos.z} air destroy`);
+    }, 8, () => {
       const me = botEntity(c.bot); if (!me) return;
       for (const { pos, crop } of ripe) {
         const spot = safe(() => me.dimension.getBlock(pos));
         if (spot?.typeId === "minecraft:air" && takeItem(me, "minecraft:" + CROP_SEED[crop], 1)) safe(() => spot.setType("minecraft:" + crop));
       }
-    }, 8);
+    });
     return [true, `Harvested ${ripe.length} crop(s) and replanting`];
   },
   scan(c) {
@@ -976,41 +980,56 @@ function takeItem(e, id, n) {
 }
 const given = new Set(); // things handed to a player: not mine to pick up again
 function markGiven(it) { if (it?.id) { given.add(it.id); if (given.size > 200) given.delete(given.values().next().value); } }
-// What a player throws: junk stays where it is; good things count as "for me" only when they land right next to me.
-const thrown = new Map(); // item entity id -> companion it was thrown to, or null
+// It never helps itself to things on the ground. It takes: what its own work drops (ownDrops), an item it was told to
+// fetch by name, and on "给你" / pick_up without a name: the last things the player threw at it.
+const thrown = new Map(); // item entity id -> { at: tick, to: companion it landed next to, or null }
+const GIFT_NEAR = 6, GIFT_BATCH = 20 * 20, GIFT_OLD = 20 * 180, GIFT_WAIT = 20 * 30;
 const JUNK = /^((red_|small_|smooth_)?(stone|sand|rocks?)|cobblestone|cobbled_deepslate|deepslate|andesite|diorite|granite|tuff|calcite|(coarse_|rooted_)?dirt|gravel|netherrack|flint|rotten_flesh|poisonous_potato|spider_eye|leaf_litter|packed_mud|deadbush|[a-z_]+_(seeds|sapling))$/;
 const isJunk = (id) => JUNK.test(id.replace(/^[^:]+:/, ""));
 safe(() => world.afterEvents.entityItemDrop.subscribe((ev) => {
   if (ev.entity?.typeId !== "minecraft:player") return;
   for (const it of ev.items) {
-    const id = it.id; thrown.set(id, null);
+    const id = it.id, rec = { at: system.currentTick, to: null }; thrown.set(id, rec);
     if (thrown.size > 300) thrown.delete(thrown.keys().next().value);
     system.runTimeout(() => { // once it has landed
       if (!alive(it)) return;
-      let best = 3.5;
-      for (const name of bots.keys()) { const e = botEntity(name), d = e && e.dimension.id === it.dimension.id ? dist(e.location, it.location) : 99; if (d <= best) { best = d; thrown.set(id, name); } }
-      const to = thrown.get(id), st = itemStackOf(it);
-      if (to && st && !isJunk(st.typeId)) collectItems(to); // take a gift right away, whatever it is doing
+      let best = GIFT_NEAR;
+      for (const name of bots.keys()) { const e = botEntity(name), d = e && e.dimension.id === it.dimension.id ? dist(e.location, it.location) : 99; if (d <= best) { best = d; rec.to = name; } }
+      const b = bots.get(rec.to); // "给你" came first, the item after it
+      if (b && b.mode !== "fetch" && (b.giftUntil ?? 0) >= rec.at) collectItems(rec.to, (x) => x.id === id && isGift(rec.to, x));
     }, 15);
   }
 }));
-function mayTake(name, it, st) {
-  if (given.has(it.id)) return false;
-  if (!thrown.has(it.id)) return true;
-  const b = bots.get(name), asked = b?.mode === "fetch" ? b.fetchAsked : undefined; // told to pick up: "all", or one item id
-  if (asked === "all" || asked === st.typeId) return true;
-  return !isJunk(st.typeId) && (asked === "good" || thrown.get(it.id) === name);
+function isGift(name, it) { // thrown at me, and part of the latest handful
+  const rec = thrown.get(it.id), st = itemStackOf(it);
+  if (given.has(it.id) || rec?.to !== name || !st || isJunk(st.typeId)) return false;
+  let last = 0; for (const x of thrown.values()) if (x.to === name && x.at > last) last = x.at;
+  return system.currentTick - rec.at <= GIFT_OLD && rec.at >= last - GIFT_BATCH;
 }
-function collectItems(name) {
+function mayTake(name, it, st) { // only while told to fetch something: "all", "gift", or one item id
+  const b = bots.get(name), asked = b?.mode === "fetch" ? b.fetchAsked : undefined;
+  if (!asked || given.has(it.id)) return false;
+  return asked === "all" || asked === st.typeId || (asked === "gift" && isGift(name, it));
+}
+function collectItems(name, ok = (it, st) => mayTake(name, it, st)) {
   const e = botEntity(name);
   if (!e) return;
   for (const it of e.dimension.getEntities({ location: e.location, maxDistance: 6, type: "minecraft:item" })) {
     const stack = it.getComponent("minecraft:item")?.itemStack;
-    if (!stack || !mayTake(name, it, stack)) continue;
+    if (!stack || !ok(it, stack)) continue;
     const left = container(e)?.addItem(stack), loc = { ...it.location };
     if (!left) safe(() => it.remove());
     else if (left.amount < stack.amount) { safe(() => it.remove()); safe(() => e.dimension.spawnItem(left, loc)); }
   }
+}
+// Do some work and take only what that work drops: not what already lay there, not what a player threw.
+function ownDrops(name, d, spots, work, delay, then) {
+  const lying = new Set(spots.flatMap((p) => droppedItems(d, p, 5).map((i) => i.id)));
+  work();
+  system.runTimeout(() => {
+    collectItems(name, (it) => !lying.has(it.id) && !thrown.has(it.id) && !given.has(it.id) && spots.some((p) => dist(p, it.location) <= 3.5));
+    then?.();
+  }, delay);
 }
 function inventorySummary(e) {
   const inv = container(e), out = {};
@@ -1144,8 +1163,8 @@ function reachSpot(e, pos) { // somewhere to stand next to a block
 function doJob(name, b, e) {
   const j = b.job, d = e.dimension;
   if (j.kind === "hunt") {
-    if (!alive(j.target)) { b.job = null; system.runTimeout(() => collectItems(name), 10); return; }
-    startAutoAttack(name, b, j.target, "hunting for food"); b.job = null; return;
+    if (!alive(j.target)) { b.job = null; return; }
+    startAutoAttack(name, b, j.target, "hunting for food"); b.prey = j.target.id; b.job = null; return;
   }
   const center = { x: j.pos.x + 0.5, y: j.pos.y + 0.5, z: j.pos.z + 0.5 };
   if (dist(e.location, center) > REACH - 0.8) {
@@ -1168,9 +1187,9 @@ function doJob(name, b, e) {
     j.digUntil ??= system.currentTick + breakTicks(e, t) * logs;
     if (system.currentTick < j.digUntil) return;
     for (let i = 0; i < logs; i++) wearTool(name, e, t);
-    let y = j.pos.y;
-    while (isLogBlock(blockAt(d, { ...j.pos, y })) && y - Math.floor(e.location.y) <= REACH) { cmd(d, `setblock ${j.pos.x} ${y} ${j.pos.z} air destroy`); y++; }
-    system.runTimeout(() => collectItems(name), 8);
+    const trunk = []; for (let i = 0; i < logs; i++) trunk.push({ x: center.x, y: center.y + i, z: center.z });
+    trunk.push({ ...center, y: Math.floor(e.location.y) + 0.5 }); // where they fall to
+    ownDrops(name, d, trunk, () => { for (let i = 0; i < logs; i++) cmd(d, `setblock ${j.pos.x} ${j.pos.y + i} ${j.pos.z} air destroy`); }, 8);
     b.job = null; return;
   }
   if (j.kind === "mine") {
@@ -1193,7 +1212,7 @@ function doJob(name, b, e) {
 function lifeTick() {
   for (const [name, b] of bots) {
     const e = botEntity(name);
-    if (!e || b.retreating || b.life === false) continue;
+    if (!e || b.retreating || b.life === false || b.stay) continue;
     if (b.mode === "goto" || b.mode === "attack" || b.mode === "fish" || b.task) continue; // fishing: stays there, however far the player goes
     if (b.followUntil && system.currentTick < b.followUntil) continue; // told to come along for a while
     if (b.aiHoldUntil && system.currentTick < b.aiHoldUntil) continue; // the AI is giving orders right now
@@ -1208,11 +1227,6 @@ function lifeTick() {
     if (far > LEASH || (b.mode === "follow" && far > COME_BACK)) { b.job = null; b.mode = "follow"; b.stuck = 0; continue; }
     b.mode = "life";
     if (system.currentTick % 40 < 20) { const c = chores(name, e); if (c && system.currentTick - (b.lastSay ?? -9999) > 20 * 30) { say(name, c); b.lastSay = system.currentTick; } }
-    if (system.currentTick % 60 < 20) collectItems(name);
-    if (!b.job && !b.retreating) { // something dropped further off (a shark's loot sinking...): go and get it
-      const it = nextItem(b, e, 16);
-      if (it && dist(it.location, p.location) <= LEASH && dist(it.location, e.location) > 5) { startFetch(b); continue; }
-    }
     if (!b.job && system.currentTick - (b.lastChoose ?? -9999) >= 60) {
       b.lastChoose = system.currentTick;
       const j = chooseJob(name, b, e, p);
@@ -1453,7 +1467,7 @@ function nextItem(b, e, r) {
 }
 function endFetch(name, b, why) {
   if (b.task) { const got = b.fetched ?? {}, n = Object.keys(got).length; result(b.task, n > 0, n ? `Picked up ${Object.entries(got).map(([k, v]) => `${v} ${k}`).join(", ")}${why ? ` (${why})` : ""}` : `Got nothing: ${why || "nothing within reach"}`); b.task = undefined; }
-  b.mode = "follow"; b.fetchId = undefined; b.fetchType = undefined; b.stuck = 0; clearWaypoint(name);
+  b.mode = b.stay ? "idle" : "follow"; b.fetchId = undefined; b.fetchType = undefined; b.stuck = 0; clearWaypoint(name);
 }
 function fetchTick(name, b, e) {
   const now = system.currentTick;
@@ -1621,13 +1635,15 @@ function tickBots() {
         if (b.auto) { b.mode = b.prevMode === "goto" ? "idle" : (b.prevMode ?? "idle"); if (b.mode === "life") clearWaypoint(name); b.auto = false; event("fight_over", name, `${name} won the fight`); }
         else b.mode = "idle";
         if (b.task) { result(b.task, true, "Target defeated or gone"); b.task = undefined; }
-        system.runTimeout(() => collectItems(name), 10);
+        const h = b.hunt; b.hunt = undefined;
+        if (h && h.id === b.targetId) system.runTimeout(() => collectItems(name, (it) => !h.lying.has(it.id) && !thrown.has(it.id) && !given.has(it.id) && dist(it.location, h.at) <= 5), 10); // the meat it hunted for
         continue;
       }
       if (b.auto && (dist(t.location, b.fightFrom) > b.fightLeash || system.currentTick - b.fightSince > 20 * 40)) { // it is leaving: let it go
         clearWaypoint(name); b.mode = b.prevMode === "goto" ? "idle" : (b.prevMode ?? "idle"); b.auto = false; b.targetId = undefined;
         continue;
       }
+      if (b.prey === t.id) b.hunt = { id: t.id, at: { ...t.location }, lying: new Set(droppedItems(e.dimension, t.location, 6).map((i) => i.id)) };
       fight(name, b, e, t);
     }
   }
@@ -1714,7 +1730,7 @@ function instincts() {
       if (fishing && (!p || dist(p.location, e.location) > 40)) { // fishing alone at home: don't run across the map to the player
         const m = nearestHostile(e.dimension, e.location, 10);
         b.mode = "idle"; if (m) setWaypoint(name, awayFrom(e, m.location, 12));
-      } else if (p) { b.mode = "follow"; b.followName = p.name; } else { b.mode = "idle"; clearWaypoint(name); }
+      } else if (p && !b.stay) { b.mode = "follow"; b.followName = p.name; } else { b.mode = "idle"; clearWaypoint(name); }
       world.sendMessage(`<§d${name}§r> 我快不行了，先撤！`);
       event("low_health", name, `${name} is badly hurt (${Math.round(hp)}/40) and retreating`);
     }
@@ -1758,7 +1774,7 @@ safe(() => world.afterEvents.playerSpawn.subscribe((ev) => {
   // the server is allow-listed, so whoever gets in is the owner: make them operator
   for (const t of [() => p.setOp(true), () => { p.commandPermissionLevel = 2; }]) { try { t(); break; } catch {} }
   // idle companions go back to following
-  for (const [, b] of bots) if (b.mode === "idle" && b.life !== false) { b.mode = "follow"; b.followName = p.name; }
+  for (const [, b] of bots) if (b.mode === "idle" && b.life !== false) { b.stay = false; b.mode = "follow"; b.followName = p.name; }
 }));
 safe(() => world.afterEvents.playerLeave.subscribe((ev) => event("player_left", undefined, `${ev.playerName} left the game`)));
 // in-game chat (needs the beta chat event; silently skipped if not available)
@@ -1779,6 +1795,7 @@ function giveAllTo(name, player) {
 function quickChatCommand(player, msg) {
   for (const [name, b] of bots) {
     if (!msg.toLowerCase().includes(name.toLowerCase())) continue;
+    if (/干活|自己玩|去忙|随便玩|自由|过来|跟着|跟我|上船|坐船|钓鱼|\b(work|come|follow)\b/i.test(msg)) b.stay = false;
     if (/给我|交出来|东西给|give me/i.test(msg)) { giveAllTo(name, player); }
     else if (/自己玩|干活|去忙|随便玩|自由|work|go play/i.test(msg)) { b.life = true; b.followUntil = 0; b.job = null; b.mode = "follow"; b.followName = player.name; world.sendMessage(`<§d${name}§r> 好，我在附近找点事做。`); }
     else if (/(别|不要|不用|停)[^，。,]{0,4}钓|stop fishing/i.test(msg)) { if (b.fish) endFish(name, b, "好，不钓了。"); }
@@ -1788,6 +1805,11 @@ function quickChatCommand(player, msg) {
       const e = botEntity(name); if (e) for (const it of droppedItems(e.dimension, e.location, FETCH_LOOK)) markGiven(it);
       if (b.mode === "fetch") endFetch(name, b, "told not to");
       world.sendMessage(`<§d${name}§r> 好，地上这些我不捡。`);
+    }
+    else if (/给你|送你|拿着/.test(msg)) {
+      const e = botEntity(name); b.badItems = new Set(); b.giftUntil = system.currentTick + GIFT_WAIT;
+      if (e && droppedItems(e.dimension, e.location, FETCH_LOOK).some((i) => isGift(name, i))) startFetch(b, undefined, "gift");
+      world.sendMessage(`<§d${name}§r> 好，丢给我的我收下，别的我不碰。`);
     }
     else if (/捡|pick up/i.test(msg)) { const e = botEntity(name); const was = b.mode; b.badItems = new Set(); b.mode = "fetch"; b.fetchType = undefined; b.fetchAsked = "all"; if (e && nextItem(b, e, FETCH_LOOK)) { if (ridingBoat(e)) { leaveBoat(name, b, e); b.noBoatUntil = system.currentTick + 20 * 40; } b.life = true; b.followName = player.name; startFetch(b, undefined, "all"); world.sendMessage(`<§d${name}§r> 我去捡！`); } else { b.mode = was; world.sendMessage(`<§d${name}§r> 附近没看到掉的东西。`); } }
     else if (/下船|get off|get out/i.test(msg)) { const e = botEntity(name); if (e && leaveBoat(name, b, e)) { b.noBoatUntil = system.currentTick + 20 * 60; world.sendMessage(`<§d${name}§r> 下来了。`); } }
