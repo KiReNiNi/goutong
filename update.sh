@@ -37,6 +37,7 @@ command -v ufw >/dev/null && { ufw allow 19132/udp; ufw allow 19132/tcp; } >/dev
 # apply server-settings.txt to server.properties
 while IFS='=' read -r k v; do
   [[ -z "$k" || "$k" == \#* ]] && continue
+  [[ "$k" == copy-world-from || "$k" == world-experiments ]] && continue   # ours, not BDS settings
   if grep -q "^$k=" server.properties; then sed -i "s|^$k=.*|$k=$v|" server.properties; else echo "$k=$v" >> server.properties; fi
 done < $BASE/repo/server-settings.txt
 
@@ -45,12 +46,20 @@ done < $BASE/repo/server-settings.txt
 LEVEL=$(grep '^level-name=' server.properties | cut -d= -f2-)
 W="$BASE/bds/worlds/$LEVEL"
 OLD="$BASE/bds/worlds/Bedrock level"
+setting() { grep "^$1=" $BASE/repo/server-settings.txt | tail -1 | cut -d= -f2-; }
+# a test world that doesn't exist yet can start as a full copy of another world (terrain, houses, chests, everything)
+FROM=$(setting copy-world-from)
+if [ -n "$FROM" ] && [ ! -f "$W/level.dat" ] && [ -f "$BASE/bds/worlds/$FROM/level.dat" ]; then
+  systemctl stop mcai-bds || true; pkill -9 -f bedrock_server || true; sleep 2   # copy a world that isn't being written
+  rm -rf "$W"; cp -a "$BASE/bds/worlds/$FROM" "$W"
+  echo "world '$LEVEL' copied from '$FROM' ($(du -sh "$W" | cut -f1))" >> $STATUS
+fi
 mkdir -p "$W"
 if [ ! -f "$W/level.dat" ] && [ -f "$OLD/level.dat" ]; then
   cp "$OLD/level.dat" "$W/level.dat"
   echo "new world '$LEVEL' created from old level.dat" >> $STATUS
 fi
-python3 $BASE/repo/tools/nbt_le.py "$W/level.dat" >/dev/null 2>&1 || true
+python3 $BASE/repo/tools/nbt_le.py "$W/level.dat" $(setting world-experiments | tr ',' ' ') >> $STATUS 2>&1 || true
 echo "world: $LEVEL" >> $STATUS
 python3 $BASE/repo/tools/install_addons.py $BASE/repo $BASE/bds "$W" >> $STATUS 2>&1 || echo "install_addons failed" >> $STATUS
 # candidates: only checked, never installed

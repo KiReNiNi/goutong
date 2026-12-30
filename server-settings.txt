@@ -7,7 +7,11 @@ allow-list=true
 default-player-permission-level=operator
 # 进服时必须下载模组的材质，不然新生物会变成方块
 texturepacks-required=true
-# 装模组后的新世界（旧世界 "Bedrock level" 留着没删）
-level-name=Nini World
+# 现在开的世界。正式世界是 "Nini World"；"Nini FD Test" 是它的复制品，用来试农夫乐事（试完改回 Nini World）
+level-name=Nini FD Test
+# 上面的世界还不存在时，从哪个世界整份复制过来
+copy-world-from=Nini World
+# 给上面这个世界额外打开的实验性玩法（逗号分隔）
+world-experiments=upcoming_creator_features
 # 伙伴离你远了也能动（默认4，越大服务器越累）
 tick-distance=6

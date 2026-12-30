@@ -57,6 +57,8 @@ if __name__=='__main__':
     exp['gametest']=(1,1)
     exp['experiments_ever_used']=(1,1)
     exp['saved_with_toggled_experiments']=(1,1)
+    for extra in sys.argv[2:]:  # more experiments for this world, e.g. upcoming_creator_features
+        if extra.strip(): exp[extra.strip()]=(1,1)
     root['experiments']=(10,exp)
     root['commandsEnabled']=(1,1)
     save(path,ver,name,root)
