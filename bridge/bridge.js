@@ -163,6 +163,15 @@ async function callTool(name, args = {}) {
   if (t.name === "run_command" && /^\/?lang-missing\b/i.test(String(args.command ?? "").trim())) {
     try { return { text: readFileSync("/opt/mcai/lang-missing.txt", "utf8") || "(nothing missing)" }; } catch { return { text: "no lang-missing.txt yet" }; }
   }
+  // run_command "mob-info hermit_crab": what an add-on mob's animations/model/behaviour are (read-only)
+  const mob = t.name === "run_command" && String(args.command ?? "").trim().match(/^\/?mob-info\s+(?:[a-z0-9_]+:)?([a-z0-9_]+)(?:\s+(\d+))?$/i);
+  if (mob) {
+    try {
+      const out = execFileSync("python3", ["/opt/mcai/repo/tools/mob_info.py", "/opt/mcai/repo", "/opt/mcai/bds", mob[1].toLowerCase()], { encoding: "utf8", timeout: 20000, maxBuffer: 8e6 });
+      const size = 14000, page = Math.max(1, Number(mob[2] ?? 1)), pages = Math.ceil(out.length / size) || 1;
+      return { text: `page ${page}/${pages}\n` + out.slice((page - 1) * size, page * size) };
+    } catch (err) { return { isError: true, text: `mob-info failed: ${String(err.stderr || err).slice(-800)}` }; }
+  }
   if (t.name === "update_server") {
     try { spawn("systemd-run", ["--collect", "--quiet", "/usr/local/bin/mcai-update"], { detached: true, stdio: "ignore" }).unref(); }
     catch (err) { return { isError: true, text: `Could not start the update: ${err}` }; }

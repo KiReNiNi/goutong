@@ -28,4 +28,5 @@
    - 动正式世界之前先备份一次。
 4. **仓库是公开的**：不要写进她的真名、住址、学校、密码、卡号等任何个人信息。
 5. 对话沙盒连不上 CurseForge 和 forgecdn，让服务器去下载（写进 addons.txt / candidates.txt），别在沙盒里死磕。
+   想看模组里某个生物的动画、模型、行为：`run_command "mob-info hermit_crab"`（只读，长的话后面加页码，如 `mob-info hermit_crab 2`）。
 6. 别让别的 AI 登录她的 Claude 账号。
